@@ -30,6 +30,10 @@ const CountrySingleSelect = ({ value, onChange, placeholder = "Select country", 
     return () => document.removeEventListener("mousedown", handleOutsideClick);
   }, [open]);
 
+  const scrollDropdownIntoView = () => {
+    requestAnimationFrame(() => rootRef.current?.scrollIntoView({ behavior: "smooth", block: "center" }));
+  };
+
   const selected = allCountries.find((country) => country.name === value);
   const query = search.trim().toLowerCase();
   const visibleCountries = query ? allCountries.filter((country) => country.name.toLowerCase().includes(query)) : allCountries;
@@ -40,6 +44,7 @@ const CountrySingleSelect = ({ value, onChange, placeholder = "Select country", 
         type="button"
         disabled={disabled}
         onClick={() => {
+          if (!open) scrollDropdownIntoView();
           setSearch("");
           setOpen((previous) => !previous);
         }}

@@ -79,7 +79,12 @@ export const updatePartnerAdmin = async (req: Request, res: Response, next: Next
     const { isActive, plan, rating, responseTimeMinutes, leadsClosed } = req.body || {};
     const update: Record<string, unknown> = {};
 
-    if (typeof isActive === "boolean") update.isActive = isActive;
+    if (typeof isActive === "boolean") {
+      update.isActive = isActive;
+      // Revoking the stored refresh token makes deactivation stick: even if a
+      // browser kept an old cookie, /auth/refresh can no longer issue a token.
+      if (!isActive) update.refreshToken = "";
+    }
     if (plan && ["free", "starter", "growth"].includes(plan)) update.plan = plan;
     if (rating === null || typeof rating === "number") update.rating = rating;
     if (responseTimeMinutes === null || typeof responseTimeMinutes === "number") update.responseTimeMinutes = responseTimeMinutes;
@@ -89,7 +94,13 @@ export const updatePartnerAdmin = async (req: Request, res: Response, next: Next
       .select("-password -refreshToken -failedLoginAttempts -lockUntil");
     if (!partner) return res.status(404).json({ message: "Partner not found." });
 
-    return res.status(200).json({ message: "Partner updated.", data: partner });
+    const message =
+      update.isActive === false
+        ? "Partner deactivated. Login access has been blocked."
+        : update.isActive === true
+          ? "Partner reactivated."
+          : "Partner updated.";
+    return res.status(200).json({ message, data: partner });
   } catch (error) {
     next(error);
   }

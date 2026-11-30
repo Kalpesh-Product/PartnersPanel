@@ -22,6 +22,10 @@ const CheckboxMultiSelect = ({ options, value, onChange, placeholder = "Select o
     return () => document.removeEventListener("mousedown", handleOutsideClick);
   }, [open]);
 
+  const scrollDropdownIntoView = () => {
+    requestAnimationFrame(() => rootRef.current?.scrollIntoView({ behavior: "smooth", block: "center" }));
+  };
+
   const toggle = (option: string) => {
     onChange(value.includes(option) ? value.filter((item) => item !== option) : [...value, option]);
   };
@@ -30,7 +34,10 @@ const CheckboxMultiSelect = ({ options, value, onChange, placeholder = "Select o
     <div className="relative" ref={rootRef}>
       <button
         type="button"
-        onClick={() => setOpen((previous) => !previous)}
+        onClick={() => {
+          if (!open) scrollDropdownIntoView();
+          setOpen((previous) => !previous);
+        }}
         className={`flex h-[42px] w-full items-center justify-between rounded-xl border bg-[#f2f4f8] px-3.5 text-[13px] font-pmedium text-slate-700 ${hasError ? "border-rose-500" : "border-[#d2d9e5]"}`}
       >
         <span className={`truncate text-left ${value.length ? "" : "text-slate-500"}`}>{value.length ? value.join(", ") : placeholder}</span>

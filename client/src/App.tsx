@@ -7,6 +7,10 @@ import ForgotPasswordVerifyPage from "./pages/ForgotPasswordVerifyPage";
 import ResetPasswordPage from "./pages/ResetPasswordPage";
 import DashboardPage from "./pages/DashboardPage";
 import CreateAccountPage from "./pages/CreateAccountPage";
+import ProfilePage from "./pages/Profile/ProfilePage";
+import CompanyDetails from "./pages/Profile/CompanyDetails";
+import MyProfile from "./pages/Profile/MyProfile";
+import ChangePassword from "./pages/Profile/ChangePassword";
 import ProtectedRoute from "./components/ProtectedRoute";
 
 function App() {
@@ -22,6 +26,12 @@ function App() {
         <Route element={<ProtectedRoute />}>
           <Route path="/dashboard" element={<DashboardPage />} />
           <Route path="/create-account" element={<CreateAccountPage />} />
+          <Route path="/profile" element={<ProfilePage />}>
+            <Route index element={<Navigate to="my-profile" replace />} />
+            <Route path="company-details" element={<CompanyDetails />} />
+            <Route path="my-profile" element={<MyProfile />} />
+            <Route path="change-password" element={<ChangePassword />} />
+          </Route>
         </Route>
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>

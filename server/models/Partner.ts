@@ -15,6 +15,7 @@ export interface IPartnerServiceDetails {
   website: string;
   servicesOffered: string[];
   marketsServed: string[];
+  companyLogo?: ISetupDocument | null;
   addedAt: Date;
 }
 
@@ -34,6 +35,20 @@ export interface ISetupDocument {
   name: string;
 }
 
+// Small in-account notification feed. Keeping it on the partner document lets
+// the existing /partners/me response drive the notification bell without a
+// second collection or a separate polling request.
+export interface IPartnerNotification {
+  _id?: mongoose.Types.ObjectId;
+  title: string;
+  description: string;
+  category: string;
+  isActionRequired: boolean;
+  readAt: Date | null;
+  targetUrl: string;
+  createdAt: Date;
+}
+
 export interface IPartner extends mongoose.Document {
   fullName: string;
   email: string;
@@ -42,6 +57,7 @@ export interface IPartner extends mongoose.Document {
   contactNumber: string;
   linkedinProfile: string;
   currentCountry: string;
+  profilePicture: ISetupDocument | null;
   services: IPartnerServiceDetails[];
   isActive: boolean;
   plan: "free" | "starter" | "growth";
@@ -61,8 +77,18 @@ export interface IPartner extends mongoose.Document {
   refreshToken: string;
   failedLoginAttempts: number;
   lockUntil: Date | null;
+  notifications: IPartnerNotification[];
   comparePassword(candidate: string): Promise<boolean>;
 }
+
+const setupDocumentSchema = new Schema<ISetupDocument>(
+  {
+    url: { type: String, trim: true, default: "" },
+    id: { type: String, trim: true, default: "" },
+    name: { type: String, trim: true, default: "" },
+  },
+  { _id: false },
+);
 
 const partnerServiceDetailsSchema = new Schema<IPartnerServiceDetails>(
   {
@@ -75,6 +101,7 @@ const partnerServiceDetailsSchema = new Schema<IPartnerServiceDetails>(
     website: { type: String, trim: true, default: "" },
     servicesOffered: { type: [String], default: [] },
     marketsServed: { type: [String], default: [] },
+    companyLogo: { type: setupDocumentSchema, default: null },
     addedAt: { type: Date, default: () => new Date() },
   },
   { _id: false },
@@ -90,13 +117,17 @@ const planRequestSchema = new Schema<IPlanRequest>(
   { _id: false },
 );
 
-const setupDocumentSchema = new Schema<ISetupDocument>(
+const partnerNotificationSchema = new Schema<IPartnerNotification>(
   {
-    url: { type: String, trim: true, default: "" },
-    id: { type: String, trim: true, default: "" },
-    name: { type: String, trim: true, default: "" },
+    title: { type: String, required: true },
+    description: { type: String, default: "" },
+    category: { type: String, default: "system" },
+    isActionRequired: { type: Boolean, default: false },
+    readAt: { type: Date, default: null },
+    targetUrl: { type: String, default: "/dashboard" },
+    createdAt: { type: Date, default: () => new Date() },
   },
-  { _id: false },
+  { timestamps: false },
 );
 
 const partnerSchema = new Schema<IPartner>(
@@ -115,6 +146,7 @@ const partnerSchema = new Schema<IPartner>(
     contactNumber: { type: String, trim: true, default: "" },
     linkedinProfile: { type: String, trim: true, default: "" },
     currentCountry: { type: String, trim: true, default: "" },
+    profilePicture: { type: setupDocumentSchema, default: null },
     services: { type: [partnerServiceDetailsSchema], default: [] },
     isActive: { type: Boolean, default: true },
     plan: { type: String, enum: ["free", "starter", "growth"], default: "free" },
@@ -132,6 +164,7 @@ const partnerSchema = new Schema<IPartner>(
     refreshToken: { type: String, default: "" },
     failedLoginAttempts: { type: Number, default: 0 },
     lockUntil: { type: Date, default: null },
+    notifications: { type: [partnerNotificationSchema], default: [] },
   },
   { timestamps: true },
 );

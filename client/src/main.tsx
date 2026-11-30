@@ -7,6 +7,7 @@ import { BrowserRouter } from "react-router-dom";
 import "./index.css";
 import "./sweetalert.css";
 import App from "./App.tsx";
+import { SidebarProvider } from "./context/SidebarProvider";
 import { store, persistor } from "./redux/store";
 
 const queryClient = new QueryClient();
@@ -17,7 +18,9 @@ createRoot(document.getElementById("root")!).render(
       <PersistGate loading={null} persistor={persistor}>
         <QueryClientProvider client={queryClient}>
           <BrowserRouter>
-            <App />
+            <SidebarProvider>
+              <App />
+            </SidebarProvider>
           </BrowserRouter>
         </QueryClientProvider>
       </PersistGate>

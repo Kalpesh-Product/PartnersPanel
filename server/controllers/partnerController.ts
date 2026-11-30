@@ -1,7 +1,13 @@
 import type { Request, Response, NextFunction } from "express";
+import type { Types } from "mongoose";
+import jwt from "jsonwebtoken";
 import Partner from "../models/Partner.js";
-import { isPartnerService } from "../constants/partnerServices.js";
-import { uploadFileToS3 } from "../config/s3config.js";
+import PartnerServiceAccessRequest from "../models/PartnerServiceAccessRequest.js";
+import Commission from "../models/Commission.js";
+import FollowUp from "../models/FollowUp.js";
+import { PARTNER_SERVICES, isPartnerService, type PartnerService } from "../constants/partnerServices.js";
+import { deleteFileFromS3, uploadFileToS3 } from "../config/s3config.js";
+import { validateStrongPassword } from "../utils/password.js";
 
 interface AuthedRequest extends Request {
   partnerId?: string;
@@ -10,6 +16,25 @@ interface AuthedRequest extends Request {
 
 const SETUP_DOCUMENT_KINDS = ["signedAgreement", "businessDocument"];
 const MAX_BUSINESS_DOCUMENTS = 5;
+const PROFILE_IMAGE_KINDS = ["profilePicture", "companyLogo"] as const;
+
+// Mirrors authController's token settings so a password change can rotate the
+// refresh cookie without sending the partner through the login flow again.
+const ACCESS_TOKEN_EXPIRY = "15m";
+const REFRESH_TOKEN_EXPIRY = "7d";
+const accessSecret = () => process.env.JWT_SECRET as string;
+const refreshSecret = () => (process.env.REFRESH_TOKEN_SECRET || process.env.JWT_SECRET) as string;
+const refreshCookieOptions = {
+  httpOnly: true,
+  secure: process.env.NODE_ENV === "production",
+  sameSite: "lax" as const,
+  maxAge: 7 * 24 * 60 * 60 * 1000,
+};
+
+const issuePartnerTokens = (partnerId: Types.ObjectId, email: string) => ({
+  accessToken: jwt.sign({ partnerId, email }, accessSecret(), { expiresIn: ACCESS_TOKEN_EXPIRY }),
+  refreshToken: jwt.sign({ partnerId }, refreshSecret(), { expiresIn: REFRESH_TOKEN_EXPIRY }),
+});
 
 const toSafeFileName = (name: unknown) =>
   String(name || "document")
@@ -22,6 +47,243 @@ export const getMe = async (req: AuthedRequest, res: Response, next: NextFunctio
     const partner = await Partner.findById(req.partnerId).select("-password -refreshToken").lean();
     if (!partner) return res.status(404).json({ message: "Partner not found." });
     return res.status(200).json({ data: partner });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// GET /api/partners/me/dashboard-analytics
+// Uses only persisted partner operations. Counts are intentionally kept as
+// counts because commission ledger entries can use different currencies.
+export const getDashboardAnalytics = async (req: AuthedRequest, res: Response, next: NextFunction) => {
+  try {
+    const partner = await Partner.findById(req.partnerId).select("services").lean();
+    if (!partner) return res.status(404).json({ message: "Partner not found." });
+
+    const since = new Date();
+    since.setUTCMonth(since.getUTCMonth() - 5, 1);
+    since.setUTCHours(0, 0, 0, 0);
+
+    const [commissionCounts, followUpCounts, commissionMonths, followUpMonths] = await Promise.all([
+      Commission.aggregate([
+        { $match: { partnerId: partner._id } },
+        { $group: { _id: { service: "$service", status: "$status" }, count: { $sum: 1 } } },
+      ]),
+      FollowUp.aggregate([
+        { $match: { partnerId: partner._id } },
+        { $group: { _id: { service: "$service", status: "$status" }, count: { $sum: 1 } } },
+      ]),
+      Commission.aggregate([
+        { $match: { partnerId: partner._id, createdAt: { $gte: since } } },
+        { $group: { _id: { $dateToString: { format: "%Y-%m", date: "$createdAt" } }, count: { $sum: 1 } } },
+      ]),
+      FollowUp.aggregate([
+        { $match: { partnerId: partner._id, createdAt: { $gte: since } } },
+        { $group: { _id: { $dateToString: { format: "%Y-%m", date: "$createdAt" } }, count: { $sum: 1 } } },
+      ]),
+    ]);
+
+    const countFor = (rows: Array<{ _id: { service: string; status: string }; count: number }>, service: string, status: string) =>
+      rows.find((row) => row._id.service === service && row._id.status === status)?.count || 0;
+
+    const services = partner.services.map((entry) => ({
+      service: entry.service,
+      markets: entry.marketsServed?.length || 0,
+      offerings: entry.servicesOffered?.length || 0,
+      paidCommissions: countFor(commissionCounts, entry.service, "paid"),
+      pendingCommissions: countFor(commissionCounts, entry.service, "pending"),
+      openFollowUps: countFor(followUpCounts, entry.service, "open"),
+      resolvedFollowUps: countFor(followUpCounts, entry.service, "resolved"),
+    }));
+
+    const monthlyMap = new Map<string, { commissions: number; followUps: number }>();
+    for (let offset = 0; offset < 6; offset += 1) {
+      const date = new Date(Date.UTC(since.getUTCFullYear(), since.getUTCMonth() + offset, 1));
+      monthlyMap.set(date.toISOString().slice(0, 7), { commissions: 0, followUps: 0 });
+    }
+    commissionMonths.forEach((row: { _id: string; count: number }) => {
+      const item = monthlyMap.get(row._id);
+      if (item) item.commissions = row.count;
+    });
+    followUpMonths.forEach((row: { _id: string; count: number }) => {
+      const item = monthlyMap.get(row._id);
+      if (item) item.followUps = row.count;
+    });
+
+    return res.status(200).json({
+      data: {
+        services,
+        monthlyActivity: Array.from(monthlyMap, ([month, counts]) => ({ month, ...counts })),
+      },
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// PATCH /api/partners/me/account — body: partner-panel personal/contact fields.
+// Kept separate from /me/profile because that endpoint is the setup form's
+// company-details save and requires the full service list + agreement state.
+export const updateMyAccountDetails = async (req: AuthedRequest, res: Response, next: NextFunction) => {
+  try {
+    const { fullName, contactCode, contactNumber, currentCountry, linkedinProfile } = req.body || {};
+    const partner = await Partner.findById(req.partnerId);
+    if (!partner) return res.status(404).json({ message: "Partner not found." });
+
+    if (typeof fullName === "string") {
+      const trimmed = fullName.trim();
+      if (!trimmed) return res.status(400).json({ message: "Full name is required." });
+      partner.fullName = trimmed;
+    }
+    if (typeof contactCode === "string") partner.contactCode = contactCode.trim();
+    if (typeof contactNumber === "string") {
+      const digits = contactNumber.replace(/[\s-]/g, "");
+      if (digits && !/^\d{6,15}$/.test(digits)) {
+        return res.status(400).json({ message: "Enter a valid contact number with 6 to 15 digits." });
+      }
+      partner.contactNumber = digits;
+    }
+    if (typeof currentCountry === "string") partner.currentCountry = currentCountry.trim();
+    if (typeof linkedinProfile === "string") partner.linkedinProfile = linkedinProfile.trim();
+
+    await partner.save();
+    const updated = await Partner.findById(partner._id).select("-password -refreshToken").lean();
+    return res.status(200).json({ message: "Profile updated.", data: updated });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// PATCH /api/partners/me/profile-image (multipart: kind, service?, file)
+// A company logo belongs to the selected service because one partner account
+// can represent different companies across its approved services.
+export const uploadPartnerProfileImage = async (req: AuthedRequest, res: Response, next: NextFunction) => {
+  try {
+    const kind = String(req.body?.kind || "").trim();
+    if (!PROFILE_IMAGE_KINDS.includes(kind as (typeof PROFILE_IMAGE_KINDS)[number])) {
+      return res.status(400).json({ message: "Unknown profile image type." });
+    }
+    if (!req.file) return res.status(400).json({ message: "Choose an image to upload." });
+
+    const partner = await Partner.findById(req.partnerId);
+    if (!partner) return res.status(404).json({ message: "Partner not found." });
+
+    let serviceProfile: (typeof partner.services)[number] | undefined;
+    if (kind === "companyLogo") {
+      const service = req.body?.service;
+      if (!isPartnerService(service)) {
+        return res.status(400).json({ message: "Choose a valid service for the company logo." });
+      }
+      serviceProfile = partner.services.find((entry) => entry.service === service);
+      if (!serviceProfile) return res.status(404).json({ message: "Service profile not found." });
+    }
+
+    const safeName = toSafeFileName(req.file.originalname);
+    const uploaded = await uploadFileToS3(
+      `partner-profile-images/${req.partnerId}/${kind}/${Date.now()}_${safeName}`,
+      req.file,
+    );
+    const image = {
+      url: uploaded.url,
+      id: uploaded.id,
+      name: String(req.file.originalname || "image").slice(0, 200),
+    };
+
+    const previousImageId = kind === "profilePicture" ? partner.profilePicture?.id || "" : serviceProfile?.companyLogo?.id || "";
+    if (kind === "profilePicture") {
+      partner.profilePicture = image;
+    } else {
+      serviceProfile!.companyLogo = image;
+    }
+
+    await partner.save();
+    if (previousImageId && previousImageId !== image.id) await deleteFileFromS3(previousImageId);
+    return res.status(200).json({ message: "Image updated.", data: image });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// DELETE /api/partners/me/profile-image — body: { kind, service? }
+export const removePartnerProfileImage = async (req: AuthedRequest, res: Response, next: NextFunction) => {
+  try {
+    const kind = String(req.body?.kind || "").trim();
+    if (!PROFILE_IMAGE_KINDS.includes(kind as (typeof PROFILE_IMAGE_KINDS)[number])) {
+      return res.status(400).json({ message: "Unknown profile image type." });
+    }
+    const partner = await Partner.findById(req.partnerId);
+    if (!partner) return res.status(404).json({ message: "Partner not found." });
+
+    let imageId = "";
+    if (kind === "profilePicture") {
+      imageId = partner.profilePicture?.id || "";
+      partner.profilePicture = null;
+    } else {
+      const service = req.body?.service;
+      if (!isPartnerService(service)) return res.status(400).json({ message: "Choose a valid service." });
+      const serviceProfile = partner.services.find((entry) => entry.service === service);
+      if (!serviceProfile) return res.status(404).json({ message: "Service profile not found." });
+      imageId = serviceProfile.companyLogo?.id || "";
+      serviceProfile.companyLogo = null;
+    }
+
+    await partner.save();
+    if (imageId) await deleteFileFromS3(imageId);
+    const updated = await Partner.findById(partner._id).select("-password -refreshToken").lean();
+    return res.status(200).json({ message: "Image removed.", data: updated });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// PATCH /api/partners/me/verify-password — body: { currentPassword }
+export const verifyPartnerPassword = async (req: AuthedRequest, res: Response, next: NextFunction) => {
+  try {
+    const currentPassword = String(req.body?.currentPassword || "");
+    if (!currentPassword) return res.status(400).json({ message: "Current password is required." });
+
+    const partner = await Partner.findById(req.partnerId);
+    if (!partner) return res.status(404).json({ message: "Partner not found." });
+    if (!(await partner.comparePassword(currentPassword))) {
+      return res.status(400).json({ message: "Incorrect current password." });
+    }
+    return res.status(200).json({ message: "Password verified." });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// PATCH /api/partners/me/change-password — body: { currentPassword, newPassword, confirmPassword }
+export const changePartnerPassword = async (req: AuthedRequest, res: Response, next: NextFunction) => {
+  try {
+    const { currentPassword, newPassword, confirmPassword } = req.body || {};
+    if (!currentPassword || !newPassword || !confirmPassword) {
+      return res.status(400).json({ message: "Current, new and confirm password are required." });
+    }
+    if (newPassword !== confirmPassword) {
+      return res.status(400).json({ message: "New password and confirm password do not match." });
+    }
+    if (newPassword === currentPassword) {
+      return res.status(400).json({ message: "Choose a new password that is different from your current password." });
+    }
+    const strengthMessage = validateStrongPassword(String(newPassword));
+    if (strengthMessage) return res.status(400).json({ message: strengthMessage });
+
+    const partner = await Partner.findById(req.partnerId);
+    if (!partner) return res.status(404).json({ message: "Partner not found." });
+    if (!(await partner.comparePassword(String(currentPassword)))) {
+      return res.status(400).json({ message: "Incorrect current password." });
+    }
+
+    partner.password = String(newPassword);
+    partner.failedLoginAttempts = 0;
+    partner.lockUntil = null;
+    const { accessToken, refreshToken } = issuePartnerTokens(partner._id as Types.ObjectId, partner.email);
+    partner.refreshToken = refreshToken;
+    await partner.save();
+
+    res.cookie("partnerRefreshToken", refreshToken, refreshCookieOptions);
+    return res.status(200).json({ message: "Password changed successfully.", accessToken });
   } catch (error) {
     next(error);
   }
@@ -99,7 +361,8 @@ export const updateMyProfile = async (req: AuthedRequest, res: Response, next: N
     }
 
     await partner.save();
-    return res.status(200).json({ message: "Profile updated.", data: partner });
+    const updated = await Partner.findById(partner._id).select("-password -refreshToken").lean();
+    return res.status(200).json({ message: "Profile updated.", data: updated });
   } catch (error) {
     next(error);
   }
@@ -131,6 +394,162 @@ export const requestPlanUpgrade = async (req: AuthedRequest, res: Response, next
     return res.status(200).json({
       message: `Upgrade request for the ${plan} plan sent to the WONO team.`,
       data: partner.planRequest,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// GET /api/partners/me/service-access-requests
+export const getMyServiceAccessRequests = async (req: AuthedRequest, res: Response, next: NextFunction) => {
+  try {
+    const requests = await PartnerServiceAccessRequest.find({ partnerId: req.partnerId })
+      .sort({ requestedAt: -1 })
+      .lean();
+    return res.status(200).json({ data: requests });
+  } catch (error) {
+    next(error);
+  }
+};
+
+const REQUIRED_SERVICE_DETAIL_FIELDS = ["companyName", "countryOfOrigin", "state", "city", "address"] as const;
+
+const normalizeServiceDetails = (details: unknown) => {
+  const source = (details && typeof details === "object" ? details : {}) as Record<string, unknown>;
+  return {
+    companyName: String(source.companyName || "").trim(),
+    countryOfOrigin: String(source.countryOfOrigin || "").trim(),
+    state: String(source.state || "").trim(),
+    city: String(source.city || "").trim(),
+    address: String(source.address || "").trim(),
+    website: String(source.website || "").trim(),
+    servicesOffered: Array.isArray(source.servicesOffered) ? source.servicesOffered.map(String) : [],
+    marketsServed: Array.isArray(source.marketsServed) ? source.marketsServed.map(String) : [],
+  };
+};
+
+const missingRequiredDetailField = (details: ReturnType<typeof normalizeServiceDetails>) =>
+  REQUIRED_SERVICE_DETAIL_FIELDS.find((field) => !details[field]);
+
+const buildRequestData = (partnerId: Types.ObjectId, partnerName: string, partnerEmail: string, service: PartnerService, details: ReturnType<typeof normalizeServiceDetails>) => ({
+  partnerId,
+  partnerName,
+  partnerEmail,
+  service,
+  ...details,
+  status: "pending" as const,
+  requestedAt: new Date(),
+});
+
+// POST /api/partners/me/service-access-requests
+// body: { service, details: { companyName, countryOfOrigin, state, city, address, website, servicesOffered, marketsServed } }
+export const requestServiceAccess = async (req: AuthedRequest, res: Response, next: NextFunction) => {
+  try {
+    const service = req.body?.service;
+    if (!isPartnerService(service)) {
+      return res.status(400).json({ message: "Choose a valid Value Added Service." });
+    }
+
+    const partner = await Partner.findById(req.partnerId);
+    if (!partner) return res.status(404).json({ message: "Partner not found." });
+
+    const alreadyActive = partner.services.some((entry) => entry.service === service);
+    if (alreadyActive) {
+      return res.status(400).json({ message: "That service is already active on your account." });
+    }
+
+    const pending = await PartnerServiceAccessRequest.findOne({ partnerId: req.partnerId, service, status: "pending" }).lean();
+    if (pending) {
+      return res.status(409).json({ message: "A request for this service is already pending review." });
+    }
+
+    const details = normalizeServiceDetails(req.body?.details);
+    const missing = missingRequiredDetailField(details);
+    if (missing) {
+      return res.status(400).json({ message: "Complete all required partner details before sending the request." });
+    }
+
+    const request = await PartnerServiceAccessRequest.create(
+      buildRequestData(partner._id, partner.fullName, partner.email, service, details),
+    );
+
+    return res.status(201).json({
+      message: `Request for ${service} access sent to the WONO team.`,
+      data: request,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// POST /api/partners/me/service-access-requests/bulk
+// body: { requests: [{ service, details }, ...] }
+// Validates every requested service before creating anything, so the partner
+// doesn't end up with half of a multi-service submission.
+export const requestServiceAccessBulk = async (req: AuthedRequest, res: Response, next: NextFunction) => {
+  try {
+    const items = Array.isArray(req.body?.requests) ? req.body.requests : [];
+    if (items.length === 0) {
+      return res.status(400).json({ message: "Choose at least one Value Added Service." });
+    }
+    if (items.length > PARTNER_SERVICES.length) {
+      return res.status(400).json({ message: "You cannot request more services than are available." });
+    }
+
+    const partner = await Partner.findById(req.partnerId);
+    if (!partner) return res.status(404).json({ message: "Partner not found." });
+
+    const requestedServices = items.map((item: { service?: unknown }) => item?.service).filter(isPartnerService);
+    const pendingDocs = requestedServices.length
+      ? await PartnerServiceAccessRequest.find({
+          partnerId: req.partnerId,
+          status: "pending",
+          service: { $in: requestedServices },
+        })
+          .select("service")
+          .lean()
+      : [];
+
+    const activeServices = new Set(partner.services.map((entry) => entry.service));
+    const pendingServices = new Set(pendingDocs.map((doc) => doc.service));
+    const seenServices = new Set<string>();
+    const validRequests: Array<{ service: PartnerService; details: ReturnType<typeof normalizeServiceDetails> }> = [];
+
+    for (const item of items) {
+      const service = item?.service;
+      if (!isPartnerService(service)) {
+        return res.status(400).json({ message: "Choose only valid Value Added Services." });
+      }
+      if (seenServices.has(service)) {
+        return res.status(400).json({ message: `${service} was selected more than once.` });
+      }
+      seenServices.add(service);
+
+      if (activeServices.has(service)) {
+        return res.status(400).json({ message: `${service} is already active on your account.` });
+      }
+      if (pendingServices.has(service)) {
+        return res.status(409).json({ message: `A request for ${service} is already pending review.` });
+      }
+
+      const details = normalizeServiceDetails(item?.details);
+      const missing = missingRequiredDetailField(details);
+      if (missing) {
+        return res.status(400).json({ message: `Complete ${missing} before requesting ${service}.` });
+      }
+
+      validRequests.push({ service, details });
+    }
+
+    const requests = await PartnerServiceAccessRequest.insertMany(
+      validRequests.map(({ service, details }) =>
+        buildRequestData(partner._id, partner.fullName, partner.email, service, details),
+      ),
+    );
+
+    return res.status(201).json({
+      message: `Requests for ${requests.length} service${requests.length === 1 ? "" : "s"} sent to the WONO team.`,
+      data: requests,
     });
   } catch (error) {
     next(error);
@@ -173,6 +592,40 @@ export const uploadSetupDocument = async (req: AuthedRequest, res: Response, nex
     return res.status(201).json({
       document: { url: uploaded.url, id: uploaded.id, name: String(req.file.originalname || "").slice(0, 200) || "document" },
     });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// PATCH /api/partners/me/notifications/:id/read
+export const markNotificationRead = async (req: AuthedRequest, res: Response, next: NextFunction) => {
+  try {
+    const partner = await Partner.findById(req.partnerId);
+    if (!partner) return res.status(404).json({ message: "Partner not found." });
+
+    const notification = partner.notifications.find((item) => String(item._id) === req.params.id);
+    if (!notification) return res.status(404).json({ message: "Notification not found." });
+
+    notification.readAt = new Date();
+    await partner.save();
+    return res.status(200).json({ message: "Notification marked as read.", data: notification });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// PATCH /api/partners/me/notifications/read-all
+export const markAllNotificationsRead = async (req: AuthedRequest, res: Response, next: NextFunction) => {
+  try {
+    const partner = await Partner.findById(req.partnerId);
+    if (!partner) return res.status(404).json({ message: "Partner not found." });
+
+    const now = new Date();
+    partner.notifications.forEach((notification) => {
+      if (!notification.readAt) notification.readAt = now;
+    });
+    await partner.save();
+    return res.status(200).json({ message: "All notifications marked as read." });
   } catch (error) {
     next(error);
   }

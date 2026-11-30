@@ -35,10 +35,15 @@ const CountryMultiSelect = ({ value, onChange, placeholder = "Select countries..
     return () => document.removeEventListener("mousedown", handleOutsideClick);
   }, [open]);
 
+  const scrollDropdownIntoView = () => {
+    requestAnimationFrame(() => rootRef.current?.scrollIntoView({ behavior: "smooth", block: "center" }));
+  };
+
   const openPanel = () => {
     setDraft(value);
     setSearch("");
     setOpen(true);
+    scrollDropdownIntoView();
   };
 
   const query = search.trim().toLowerCase();

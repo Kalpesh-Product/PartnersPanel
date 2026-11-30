@@ -1,18 +1,21 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Country, State, City } from "country-state-city";
-import { ArrowRight, ChevronDown, Loader2, LockKeyhole, Paperclip, X } from "lucide-react";
+import { ArrowRight, Loader2, LockKeyhole, Paperclip, X } from "lucide-react";
 import { toast } from "sonner";
 import api from "../lib/axios";
 import { getErrorMessage } from "../lib/getErrorMessage";
 import { showSuccessAlert } from "../utils/alerts";
 import AuthLayout from "../components/AuthLayout";
 import LoadingContainer from "../components/LoadingContainer";
-import CountryMultiSelect from "../components/CountryMultiSelect";
-import CountrySingleSelect from "../components/CountrySingleSelect";
-import CheckboxMultiSelect from "../components/CheckboxMultiSelect";
+import ServiceDetailsFields, { FieldError, FieldLabel } from "../components/PartnerServiceDetailsForm";
+import {
+  emptyServiceForm,
+  fieldClassName,
+  requiredServiceFields,
+  type ServiceFormState,
+} from "../lib/serviceDetailsForm";
 import { getContinentForCountry } from "../lib/countryContinent";
-import { SERVICE_LABELS, SERVICE_DESCRIPTIONS, SERVICE_OFFERED_OPTIONS, type PartnerService } from "../lib/partnerServices";
+import type { PartnerService } from "../lib/partnerServices";
 
 interface SetupDocument {
   url: string;
@@ -24,55 +27,6 @@ type SetupDocumentKind = "signedAgreement" | "businessDocument";
 const SETUP_DOCUMENT_ACCEPT = ".pdf,.doc,.docx,.png,.jpg,.jpeg,.webp";
 const SETUP_DOCUMENT_MAX_BYTES = 10 * 1024 * 1024;
 const MAX_BUSINESS_DOCUMENTS = 5;
-
-interface ServiceFormState {
-  companyName: string;
-  countryOfOrigin: string;
-  state: string;
-  city: string;
-  address: string;
-  website: string;
-  servicesOffered: string[];
-  marketsServed: string[];
-  sameAsFullName: boolean;
-  sameAsCountry: boolean;
-}
-
-const emptyServiceForm = (): ServiceFormState => ({
-  companyName: "",
-  countryOfOrigin: "",
-  state: "",
-  city: "",
-  address: "",
-  website: "",
-  servicesOffered: [],
-  marketsServed: [],
-  sameAsFullName: false,
-  sameAsCountry: false,
-});
-
-const countries = Country.getAllCountries();
-const requiredServiceFields: Array<keyof ServiceFormState> = ["companyName", "countryOfOrigin", "state", "city", "address"];
-
-const fieldClassName = (hasError = false) =>
-  `h-[42px] w-full rounded-xl border bg-[#f2f4f8] px-3.5 text-[13px] font-pmedium text-slate-700 placeholder:text-slate-500 focus:outline-none focus:ring-2 ${hasError ? "border-rose-500 focus:ring-rose-200" : "border-[#d2d9e5] focus:ring-[#bcd0ff]"}`;
-
-const selectClassName = (hasError = false, disabled = false) =>
-  `h-[42px] w-full appearance-none rounded-xl border bg-[#f2f4f8] px-3.5 pr-10 text-[13px] font-pmedium text-slate-700 focus:outline-none focus:ring-2 ${hasError ? "border-rose-500 focus:ring-rose-200" : "border-[#d2d9e5] focus:ring-[#bcd0ff]"} ${disabled ? "opacity-100" : ""}`;
-
-const SelectChevron = () => (
-  <ChevronDown aria-hidden="true" size={16} className="pointer-events-none absolute right-3.5 top-1/2 -translate-y-1/2 text-[#8d99ad]" />
-);
-
-const FieldLabel = ({ children, required = false }: { children: string; required?: boolean }) => (
-  <label className="mb-2 text-[10px] font-pmedium uppercase tracking-[0.16em] text-[#3d4d67] md:text-xs">
-    {children}{required ? <span className="ml-0.5 text-rose-500">*</span> : null}
-  </label>
-);
-
-const FieldError = ({ children }: { children: string }) => (
-  <p className="mt-1 text-[11px] font-pmedium text-rose-600">{children}</p>
-);
 
 const LockedField = ({ label, value }: { label: string; value: string }) => (
   <div className="flex flex-col">
@@ -203,25 +157,6 @@ const CreateAccountPage = () => {
     }));
   };
 
-  const toggleSameAsFullName = (service: string, checked: boolean) => {
-    updateField(service, "sameAsFullName", checked);
-    if (checked) updateField(service, "companyName", fullName);
-  };
-
-  const toggleSameAsCountry = (service: string, checked: boolean) => {
-    updateField(service, "sameAsCountry", checked);
-    if (checked) {
-      updateField(service, "countryOfOrigin", currentCountry);
-      updateField(service, "state", "");
-      updateField(service, "city", "");
-    }
-  };
-
-  const isMissing = (service: string, field: keyof ServiceFormState) => {
-    const value = forms[service]?.[field];
-    return showValidationErrors && typeof value === "string" && !value.length;
-  };
-
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
     setShowValidationErrors(true);
@@ -271,7 +206,7 @@ const CreateAccountPage = () => {
   };
 
   if (loading) {
-    return <LoadingContainer height="min-h-screen" label="Loading your partner account…" />;
+    return <LoadingContainer height="min-h-screen" />;
   }
 
   const continent = getContinentForCountry(currentCountry);
@@ -312,141 +247,17 @@ const CreateAccountPage = () => {
             </div>
           </section>
 
-          {services.map((service) => {
-            const form = forms[service] || emptyServiceForm();
-            const selectedCountry = countries.find((country) => country.name === form.countryOfOrigin);
-            const states = selectedCountry ? State.getStatesOfCountry(selectedCountry.isoCode) : [];
-            const selectedState = states.find((state) => state.name === form.state);
-            const cities = selectedCountry && selectedState ? City.getCitiesOfState(selectedCountry.isoCode, selectedState.isoCode) : [];
-            const servicesOfferedOptions = SERVICE_OFFERED_OPTIONS[service];
-
-            return (
-              <section key={service}>
-                <div className="mb-4 border-b border-[#e1e6ef] pb-3">
-                  <h2 className="text-lg font-pmedium text-[#233552]">{SERVICE_LABELS[service]} Details</h2>
-                  <p className="mt-1 text-[13px] font-pmedium text-[#63738d]">{SERVICE_DESCRIPTIONS[service]}</p>
-                </div>
-
-                <div className="grid grid-cols-1 gap-3 md:grid-cols-2 md:gap-5 font-pmedium">
-                  <div className="flex flex-col ">
-                    <FieldLabel required>Company Name</FieldLabel>
-                    <input
-                      placeholder="Enter company name"
-                      value={form.companyName}
-                      disabled={form.sameAsFullName}
-                      onChange={(event) => updateField(service, "companyName", event.target.value)}
-                      className={`${fieldClassName(isMissing(service, "companyName"))} ${form.sameAsFullName ? "opacity-70" : ""}`}
-                    />
-                    {isMissing(service, "companyName") ? <FieldError>Company name is required.</FieldError> : null}
-                  </div>
-                  <div className="flex flex-col">
-                    <FieldLabel required>Country of Origin</FieldLabel>
-                    <CountrySingleSelect
-                      value={form.countryOfOrigin}
-                      disabled={form.sameAsCountry}
-                      hasError={isMissing(service, "countryOfOrigin")}
-                      onChange={(next) => {
-                        updateField(service, "countryOfOrigin", next);
-                        updateField(service, "state", "");
-                        updateField(service, "city", "");
-                      }}
-                    />
-                    {isMissing(service, "countryOfOrigin") ? <FieldError>Country is required.</FieldError> : null}
-                  </div>
-
-                  <label className="-mt-1.5 flex items-center gap-2 text-[12px] font-pmedium text-[#63738d]">
-                    <input type="checkbox" checked={form.sameAsFullName} onChange={(event) => toggleSameAsFullName(service, event.target.checked)} className="h-3.5 w-3.5 accent-[#2d67f0]" />
-                    Same as Full Name
-                  </label>
-                  <label className="-mt-1.5 flex items-center gap-2 text-[12px] font-pmedium text-[#63738d]">
-                    <input type="checkbox" checked={form.sameAsCountry} onChange={(event) => toggleSameAsCountry(service, event.target.checked)} className="h-3.5 w-3.5 accent-[#2d67f0]" />
-                    Same as country
-                  </label>
-
-                  <div className="flex flex-col">
-                    <FieldLabel required>State</FieldLabel>
-                    <div className="relative">
-                      <select
-                        value={form.state}
-                        disabled={!selectedCountry}
-                        onChange={(event) => {
-                          updateField(service, "state", event.target.value);
-                          updateField(service, "city", "");
-                        }}
-                        className={selectClassName(isMissing(service, "state"))}
-                      >
-                        <option value="">Select state</option>
-                        {states.map((state) => (
-                          <option key={state.isoCode} value={state.name}>{state.name}</option>
-                        ))}
-                      </select>
-                      <SelectChevron />
-                    </div>
-                    {isMissing(service, "state") ? <FieldError>State is required.</FieldError> : null}
-                  </div>
-                  <div className="flex flex-col">
-                    <FieldLabel required>City</FieldLabel>
-                    <div className="relative">
-                      <select
-                        value={form.city}
-                        disabled={!selectedState}
-                        onChange={(event) => updateField(service, "city", event.target.value)}
-                        className={selectClassName(isMissing(service, "city"))}
-                      >
-                        <option value="">Select city</option>
-                        {cities.map((city) => (
-                          <option key={city.name} value={city.name}>{city.name}</option>
-                        ))}
-                      </select>
-                      <SelectChevron />
-                    </div>
-                    {isMissing(service, "city") ? <FieldError>City is required.</FieldError> : null}
-                  </div>
-
-                  <div className="flex flex-col">
-                    <FieldLabel required>Address</FieldLabel>
-                    <input
-                      placeholder="Enter your address"
-                      value={form.address}
-                      onChange={(event) => updateField(service, "address", event.target.value)}
-                      className={fieldClassName(isMissing(service, "address"))}
-                    />
-                    {isMissing(service, "address") ? <FieldError>Address is required.</FieldError> : null}
-                  </div>
-                  <div className="flex flex-col">
-                    <FieldLabel>Website</FieldLabel>
-                    <input
-                      type="url"
-                      placeholder="Enter website URL"
-                      value={form.website}
-                      onChange={(event) => updateField(service, "website", event.target.value)}
-                      className={fieldClassName()}
-                    />
-                  </div>
-
-                  <div className="flex flex-col">
-                    <FieldLabel required={Boolean(servicesOfferedOptions)}>Services Offered</FieldLabel>
-                    {servicesOfferedOptions ? (
-                      <CheckboxMultiSelect
-                        options={servicesOfferedOptions}
-                        value={form.servicesOffered}
-                        onChange={(next) => updateField(service, "servicesOffered", next)}
-                        placeholder="Select services offered"
-                      />
-                    ) : (
-                      <div className="flex h-[42px] w-full items-center rounded-xl border border-[#d2d9e5] bg-[#f2f4f8] px-3.5 text-[13px] font-pmedium text-slate-500 opacity-70">
-                        Coming soon
-                      </div>
-                    )}
-                  </div>
-                  <div className="flex flex-col">
-                    <FieldLabel required>Countries of Expertise</FieldLabel>
-                    <CountryMultiSelect value={form.marketsServed} onChange={(next) => updateField(service, "marketsServed", next)} />
-                  </div>
-                </div>
-              </section>
-            );
-          })}
+          {services.map((service) => (
+            <ServiceDetailsFields
+              key={service}
+              service={service}
+              value={forms[service] || emptyServiceForm()}
+              fullName={fullName}
+              currentCountry={currentCountry}
+              showValidationErrors={showValidationErrors}
+              onChange={(field, next) => updateField(service, field, next)}
+            />
+          ))}
 
           <section className="space-y-4 rounded-2xl border border-[#d9e1ec] bg-[#f7f9fc] p-4 md:p-5">
             <div>

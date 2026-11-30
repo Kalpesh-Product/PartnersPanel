@@ -20,6 +20,7 @@ const LoginPage = () => {
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [redirecting, setRedirecting] = useState(false);
+  const [loginError, setLoginError] = useState("");
   const [typedHeading, setTypedHeading] = useState("");
   const [isFormVisible, setIsFormVisible] = useState(false);
 
@@ -39,6 +40,7 @@ const LoginPage = () => {
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoading(true);
+    setLoginError("");
     try {
       const res = await api.post("/auth/login", { email, password });
       dispatch(setCredentials({ user: res.data.data, token: res.data.accessToken }));
@@ -47,14 +49,16 @@ const LoginPage = () => {
       setRedirecting(true);
       navigate(res.data.data.profileComplete ? "/dashboard" : "/create-account", { replace: true });
     } catch (err) {
-      toast.error(getErrorMessage(err, "Invalid email or password."));
+      const message = getErrorMessage(err, "Invalid email or password.");
+      setLoginError(message);
+      toast.error(message);
     } finally {
       setLoading(false);
     }
   };
 
   if (redirecting) {
-    return <LoadingContainer height="min-h-screen" label="Signing you in…" />;
+    return <LoadingContainer height="min-h-screen" />;
   }
 
   return (
@@ -71,6 +75,12 @@ const LoginPage = () => {
               autoComplete="off"
               className={isFormVisible ? "visible" : "invisible"}
             >
+              {loginError ? (
+                <div role="alert" className="mb-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-[13px] font-pmedium text-rose-800">
+                  {loginError}
+                </div>
+              ) : null}
+
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                 <TextField
                   label="Email"

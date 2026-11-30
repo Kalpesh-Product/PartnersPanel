@@ -6,6 +6,7 @@ import {
   listPartnersAdmin,
   updatePartnerAdmin,
 } from "../controllers/adminPartnerController.js";
+import { listServiceAccessRequests, reviewServiceAccessRequest } from "../controllers/adminServiceAccessController.js";
 import { listFollowUps, createFollowUp, updateFollowUp } from "../controllers/followUpController.js";
 import { listCommissions, createCommission, updateCommission } from "../controllers/commissionController.js";
 
@@ -17,6 +18,8 @@ router.get("/check-email", checkPartnerEmailAdmin);
 router.get("/partners", listPartnersAdmin);
 router.get("/lead-statuses", listPartnerLeadStatuses);
 router.patch("/partners/:id", updatePartnerAdmin);
+router.get("/service-access-requests", listServiceAccessRequests);
+router.patch("/service-access-requests/:id", reviewServiceAccessRequest);
 
 router.get("/follow-ups", listFollowUps);
 router.post("/follow-ups", createFollowUp);

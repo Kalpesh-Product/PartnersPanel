@@ -114,11 +114,19 @@ export const login = async (req: Request, res: Response, next: NextFunction) => 
     if (!email || !password) return res.status(400).json({ message: "Email and password are required." });
 
     const partner = await Partner.findOne({ email: String(email).trim().toLowerCase() });
-    // Same generic message whether the account doesn't exist, is locked, is
-    // inactive, or the password is wrong — avoids confirming which is true.
+    // Generic failure for unknown accounts and bad passwords. A deactivated
+    // account gets an explicit, actionable message as the master panel asked.
     const genericFailure = { status: 401, message: "Invalid email or password." };
 
-    if (!partner || !partner.isActive) return res.status(genericFailure.status).json({ message: genericFailure.message });
+    if (!partner) return res.status(genericFailure.status).json({ message: genericFailure.message });
+    if (!partner.isActive) {
+      partner.refreshToken = "";
+      await partner.save();
+      res.clearCookie("partnerRefreshToken", refreshCookieOptions);
+      return res.status(403).json({
+        message: "This account has been disabled. Please contact the WONO team to restore access.",
+      });
+    }
 
     if (partner.lockUntil && partner.lockUntil.getTime() > Date.now()) {
       return res.status(423).json({ message: "Too many failed attempts. Please try again later." });
@@ -183,6 +191,15 @@ export const refresh = async (req: Request, res: Response, next: NextFunction) =
 
     const partner = await Partner.findOne({ _id: decoded.partnerId, refreshToken });
     if (!partner) return res.status(403).json({ message: "Invalid refresh token." });
+
+    if (!partner.isActive) {
+      partner.refreshToken = "";
+      await partner.save();
+      res.clearCookie("partnerRefreshToken", refreshCookieOptions);
+      return res.status(403).json({
+        message: "This account has been disabled. Please contact the WONO team to restore access.",
+      });
+    }
 
     const { accessToken, refreshToken: newRefreshToken } = issueTokens(partner);
     partner.refreshToken = newRefreshToken;
