@@ -1,6 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { useNavigate } from "react-router-dom";
-import { useDispatch, useSelector } from "react-redux";
+import { useCallback, useEffect, useState } from "react";
+import { useSelector } from "react-redux";
 import {
   Activity,
   ArrowRight,
@@ -14,19 +13,16 @@ import {
   FileText,
   HelpCircle,
   LayoutDashboard,
-  MessageCircle,
   Sparkles,
   TicketCheck,
   Users,
   Wallet,
-  X,
   Zap,
 } from "lucide-react";
 import { toast } from "sonner";
 import api from "../lib/axios";
-import { logout } from "../redux/slices/authSlice";
 import type { RootState } from "../redux/store";
-import { PARTNER_SERVICES, type PartnerService } from "../lib/partnerServices";
+import { PARTNER_SERVICES } from "../lib/partnerServices";
 import { serviceDashboardCopy } from "../lib/partnerDashboard";
 import {
   PARTNER_LEAD_ALLOWANCE,
@@ -35,34 +31,9 @@ import {
 } from "../lib/partnerPlans";
 import { ActivityPanel, EmptyState, MetricTile, PlanUsageCard, QuickActionTile, UpgradeNotice } from "../components/dashboard/DashboardShared";
 import UpgradePlanModal from "../components/dashboard/UpgradePlanModal";
-import Header from "../components/Header";
-import type { NotificationItem } from "../components/NotificationPanel";
 import RequestAccessModal, { type ServiceAccessRequest } from "../components/RequestAccessModal";
-import Sidebar from "../components/Sidebar";
-import Footer from "../components/Footer";
-import LoadingContainer from "../components/LoadingContainer";
 import PartnerAnalyticsCharts, { type PartnerDashboardAnalytics } from "../components/dashboard/PartnerAnalyticsCharts";
-
-interface PartnerProfile {
-  fullName: string;
-  email: string;
-  currentCountry?: string;
-  plan?: PartnerPlanKey;
-  leadsClosed?: number;
-  planRequest?: { plan: string; billingCycle: string; status: string } | null;
-  notifications?: NotificationItem[];
-  profilePicture?: { url?: string } | null;
-  services: Array<{
-    service: PartnerService;
-    companyName?: string;
-    countryOfOrigin?: string;
-    state?: string;
-    city?: string;
-    address?: string;
-    servicesOffered?: string[];
-    companyLogo?: { url?: string } | null;
-  }>;
-}
+import { useAppShell } from "../context/appShellContext";
 
 // Same masthead / pulse / quick-actions / activity composition as HostPanel's
 // plan dashboards (BasicDashboard, DashboardShared), using the partner's
@@ -78,12 +49,8 @@ const todayLabel = () =>
   new Intl.DateTimeFormat("en-US", { weekday: "long", day: "numeric", month: "long", year: "numeric" }).format(new Date());
 
 const DashboardPage = () => {
-  const dispatch = useDispatch();
-  const navigate = useNavigate();
   const user = useSelector((state: RootState) => state.auth.user);
-  const [profile, setProfile] = useState<PartnerProfile | null>(null);
-  const [checkingProfile, setCheckingProfile] = useState(true);
-  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const { profile, services, setProfile } = useAppShell();
   const [upgradeOpen, setUpgradeOpen] = useState(false);
   const [requestAccessOpen, setRequestAccessOpen] = useState(false);
   const [serviceRequests, setServiceRequests] = useState<ServiceAccessRequest[]>([]);
@@ -125,80 +92,7 @@ const DashboardPage = () => {
     return () => { active = false; };
   }, []);
 
-  useEffect(() => {
-    let active = true;
-    const loadProfile = async () => {
-      try {
-        const { data } = await api.get("/partners/me");
-        const partner = data?.data as PartnerProfile | undefined;
-        if (!partner || !Array.isArray(partner.services)) throw new Error("Invalid partner profile");
-        if (!active) return;
-
-        const isIncomplete = partner.services.length === 0 || partner.services.some((service) => !service.companyName || !service.countryOfOrigin || !service.state || !service.city || !service.address);
-        if (isIncomplete) {
-          navigate("/create-account", { replace: true });
-          return;
-        }
-        setProfile(partner);
-      } catch {
-        if (!active) return;
-        dispatch(logout());
-        navigate("/", { replace: true });
-      } finally {
-        if (active) setCheckingProfile(false);
-      }
-    };
-
-    void loadProfile();
-    return () => {
-      active = false;
-    };
-  }, [dispatch, navigate]);
-
-  const services = useMemo(() => profile?.services.map((entry) => entry.service) || [], [profile]);
   const isMultiService = services.length > 1;
-
-  const handleLogout = async () => {
-    try { await api.post("/auth/logout"); }
-    finally { dispatch(logout()); navigate("/", { replace: true }); }
-  };
-
-  const handleProfile = () => navigate("/profile/my-profile");
-
-  const markNotificationRead = async (notificationId: string) => {
-    try {
-      await api.patch(`/partners/me/notifications/${notificationId}/read`);
-      setProfile((current) =>
-        current
-          ? {
-              ...current,
-              notifications: (current.notifications || []).map((item) =>
-                String(item._id) === notificationId ? { ...item, readAt: new Date().toISOString() } : item,
-              ),
-            }
-          : current,
-      );
-    } catch {
-      toast.error("Could not mark that notification as read.");
-    }
-  };
-
-  const markAllNotificationsRead = async () => {
-    try {
-      await api.patch("/partners/me/notifications/read-all");
-      const now = new Date().toISOString();
-      setProfile((current) =>
-        current
-          ? {
-              ...current,
-              notifications: (current.notifications || []).map((item) => ({ ...item, readAt: item.readAt || now })),
-            }
-          : current,
-      );
-    } catch {
-      toast.error("Could not update your notifications.");
-    }
-  };
 
   const handlePlanRequest = async (plan: string, billingCycle: "monthly" | "annual") => {
     setSubmittingPlan(plan);
@@ -214,9 +108,6 @@ const DashboardPage = () => {
       setSubmittingPlan(null);
     }
   };
-
-  if (checkingProfile) return <LoadingContainer height="min-h-screen" />;
-  if (!profile) return null;
 
   const ownerName = profile.fullName || user?.fullName || "Partner";
   const firstName = ownerName.split(" ")[0];
@@ -269,65 +160,9 @@ const DashboardPage = () => {
   ];
   const completedCount = steps.filter((step) => step.complete).length;
   const progress = Math.round((completedCount / steps.length) * 100);
-  const companyLogo = profile.services.find((service) => service.companyLogo?.url)?.companyLogo?.url;
-
   return (
-    <div className="flex h-screen w-full flex-col justify-between overflow-y-auto bg-[#F7F8FA]">
-      {/* Same shell as HostPanel's MainLayout: logo/collapse rail in the header,
-          then a full-screen workspace row. The shared footer sits after that
-          row in normal page flow, so it is only reached by scrolling the page. */}
-      <header className="flex h-16 w-full shrink-0 items-center bg-white px-4 shadow-md">
-        <Header
-          userName={ownerName}
-          userProfilePicture={profile.profilePicture?.url}
-          companyLogo={companyLogo}
-          onProfile={handleProfile}
-          onSignOut={handleLogout}
-          onOpenMobileSidebar={() => setSidebarOpen(true)}
-          notifications={profile.notifications || []}
-          onMarkRead={markNotificationRead}
-          onMarkAllRead={markAllNotificationsRead}
-        />
-      </header>
-
-      {/* The two panes own their scroll: the rail scrolls inside <Sidebar>,
-          the dashboard column scrolls here. The page scrolls only to reveal
-          the shared footer at the end. */}
-      <div className="flex h-[calc(100vh-4rem)] w-full shrink-0">
-        <aside className="hidden h-full bg-white md:block">
-          <Sidebar services={services} onProfile={handleProfile} onSignOut={handleLogout} />
-        </aside>
-
-        {sidebarOpen ? (
-          <div className="fixed inset-0 z-50 flex md:hidden">
-            <div className="flex h-full w-64 flex-col overflow-y-auto">
-              <Sidebar
-                services={services}
-                onProfile={handleProfile}
-                onSignOut={handleLogout}
-                onCloseDrawer={() => setSidebarOpen(false)}
-              />
-            </div>
-            <button type="button" aria-label="Close sidebar" onClick={() => setSidebarOpen(false)} className="flex-1 bg-[#0f172a]/45 backdrop-blur-[2px]">
-              <span className="sr-only">Close</span>
-            </button>
-            <button type="button" onClick={() => setSidebarOpen(false)} aria-label="Close sidebar" className="absolute left-[16rem] top-3 rounded-md bg-white/90 p-1.5 text-gray-700">
-              <X size={16} />
-            </button>
-          </div>
-        ) : null}
-
-        <div className="h-full w-full min-w-0 flex-1 overflow-y-auto">
-          <main className="flex w-full flex-col gap-2 bg-[#F7F8FA] p-3">
-            <div className="rounded-[0.75rem] bg-white p-4 font-pmedium text-sm font-semibold text-slate-900">Dashboard</div>
-
-            <div
-              id="scrollable-content"
-              className="flex min-w-0 flex-col justify-between rounded-[0.75rem] bg-white"
-            >
-              {/* HostPanel's PageFrame border: 2px slate frame around the page. */}
-              <div className="w-full min-w-0 rounded-xl border-default border-slate-200 p-4" data-tour="page-content">
-                <div className="flex flex-col gap-3">
+    <div className="flex flex-col gap-3">
+            <div className="flex flex-col gap-3">
                   {/* Same greeting masthead HostPanel uses on its plan dashboards. */}
                   <section data-tour="dashboard-greeting" className="relative overflow-hidden rounded-[1.75rem] border border-blue-100 bg-gradient-to-br from-blue-50/80 via-white to-white p-5 shadow-[0_12px_34px_rgba(37,99,235,0.08)] sm:p-6">
                     <div className="pointer-events-none absolute -right-20 -top-24 h-64 w-64 rounded-full bg-blue-100/70" />
@@ -448,8 +283,6 @@ const DashboardPage = () => {
                     </div>
                   </section>
 
-                  {analytics ? <PartnerAnalyticsCharts data={analytics} /> : null}
-
                   <section data-tour="dashboard-quick-links" className="relative overflow-hidden rounded-[1.75rem] border border-blue-100 bg-gradient-to-br from-blue-50/80 via-white to-white p-5 shadow-[0_12px_34px_rgba(37,99,235,0.08)] sm:p-6">
                     <div className="pointer-events-none absolute -right-20 -top-24 h-64 w-64 rounded-full bg-blue-100/70" />
                     <div className="relative mb-5">
@@ -461,6 +294,10 @@ const DashboardPage = () => {
                       {quickLinks.map(({ key, ...link }) => <QuickActionTile key={key} {...link} />)}
                     </div>
                   </section>
+
+                  {/* Service performance sits after Quick Actions and scopes its
+                      charts to whichever service the partner selects. */}
+                  {analytics ? <PartnerAnalyticsCharts data={analytics} /> : null}
 
                   <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
                     <div data-tour="dashboard-recent-leads">
@@ -485,20 +322,6 @@ const DashboardPage = () => {
                     </div>
                   </div>
                 </div>
-              </div>
-            </div>
-          </main>
-        </div>
-      </div>
-
-      {/* Shared by the sidebar rail and the dashboard column. It sits after the
-          two panes in the page flow, just like HostPanel's footer. */}
-      <Footer />
-
-      <button type="button" aria-label="Chat with partner support" className="fixed bottom-6 right-6 z-40 flex h-12 w-12 items-center justify-center rounded-full bg-[#2563EB] text-white shadow-lg transition-transform hover:scale-105 hover:bg-[#1E3D73]">
-        <MessageCircle size={20} />
-      </button>
-
       {upgradeOpen ? (
         <UpgradePlanModal
           currentPlan={plan}

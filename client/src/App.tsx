@@ -1,3 +1,4 @@
+import { lazy } from "react";
 import { Routes, Route, Navigate } from "react-router-dom";
 import { Toaster } from "sonner";
 import LoginPage from "./pages/LoginPage";
@@ -5,36 +6,55 @@ import RegisterPage from "./pages/RegisterPage";
 import ForgotPasswordPage from "./pages/ForgotPasswordPage";
 import ForgotPasswordVerifyPage from "./pages/ForgotPasswordVerifyPage";
 import ResetPasswordPage from "./pages/ResetPasswordPage";
-import DashboardPage from "./pages/DashboardPage";
-import CreateAccountPage from "./pages/CreateAccountPage";
-import ProfilePage from "./pages/Profile/ProfilePage";
-import CompanyDetails from "./pages/Profile/CompanyDetails";
-import MyProfile from "./pages/Profile/MyProfile";
-import ChangePassword from "./pages/Profile/ChangePassword";
 import ProtectedRoute from "./components/ProtectedRoute";
+import AppLayout from "./layouts/AppLayout";
+import { AppConfirmProvider } from "./components/support/AppConfirmProvider";
+
+// Authenticated screens are split into their own chunks; ProtectedRoute wraps
+// them in Suspense with the app-shell skeleton while the chunk downloads.
+const DashboardPage = lazy(() => import("./pages/DashboardPage"));
+const CreateAccountPage = lazy(() => import("./pages/CreateAccountPage"));
+const ProfilePage = lazy(() => import("./pages/Profile/ProfilePage"));
+const CompanyDetails = lazy(() => import("./pages/Profile/CompanyDetails"));
+const MyProfile = lazy(() => import("./pages/Profile/MyProfile"));
+const ChangePassword = lazy(() => import("./pages/Profile/ChangePassword"));
+const CustomerSupportPage = lazy(() => import("./pages/CustomerSupportPage"));
+const CustomerSupportDashboard = lazy(() => import("./pages/CustomerSupportDashboard"));
+const ServiceDashboardPage = lazy(() => import("./pages/ServiceDashboardPage"));
 
 function App() {
   return (
     <>
-      <Toaster richColors position="top-center" />
-      <Routes>
+      {/* Same toast placement HostPanel uses: success/error messages stack in
+          the bottom-right corner. */}
+      <Toaster richColors position="bottom-right" />
+      <AppConfirmProvider><Routes>
         <Route path="/" element={<LoginPage />} />
         <Route path="/register/:token" element={<RegisterPage />} />
         <Route path="/forgot-password" element={<ForgotPasswordPage />} />
         <Route path="/forgot-password/verify" element={<ForgotPasswordVerifyPage />} />
         <Route path="/forgot-password/reset" element={<ResetPasswordPage />} />
         <Route element={<ProtectedRoute />}>
-          <Route path="/dashboard" element={<DashboardPage />} />
+          {/* Onboarding keeps its own full-screen layout, outside the workspace shell. */}
           <Route path="/create-account" element={<CreateAccountPage />} />
-          <Route path="/profile" element={<ProfilePage />}>
-            <Route index element={<Navigate to="my-profile" replace />} />
-            <Route path="company-details" element={<CompanyDetails />} />
-            <Route path="my-profile" element={<MyProfile />} />
-            <Route path="change-password" element={<ChangePassword />} />
+          {/* Every module below renders inside the shared shell, so switching
+              modules only swaps the content pane. */}
+          <Route element={<AppLayout />}>
+            <Route path="/dashboard" element={<DashboardPage />} />
+            <Route path="/customer-support" element={<CustomerSupportDashboard />} />
+            <Route path="/customer-support/raised" element={<CustomerSupportPage modulePage="raised" />} />
+            <Route path="/customer-support/resolved" element={<CustomerSupportPage modulePage="resolved" />} />
+            <Route path="/services/:service" element={<ServiceDashboardPage />} />
+            <Route path="/profile" element={<ProfilePage />}>
+              <Route index element={<Navigate to="my-profile" replace />} />
+              <Route path="company-details" element={<CompanyDetails />} />
+              <Route path="my-profile" element={<MyProfile />} />
+              <Route path="change-password" element={<ChangePassword />} />
+            </Route>
           </Route>
         </Route>
         <Route path="*" element={<Navigate to="/" replace />} />
-      </Routes>
+      </Routes></AppConfirmProvider>
     </>
   );
 }

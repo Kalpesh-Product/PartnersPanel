@@ -14,6 +14,7 @@ export default {
       colors: {
         primary: "#1E3D73",
         accent: "#2563EB",
+        "primary-blue": "#2563EB",
       },
       borderWidth: {
         default: "2px",

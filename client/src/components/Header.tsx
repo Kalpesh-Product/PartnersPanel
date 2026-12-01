@@ -98,7 +98,7 @@ const Header = ({
           <div>
             <div className={`flex h-full items-center justify-between transition-all duration-100 ${isMobile ? "w-auto" : isSidebarOpen ? "w-[19rem] gap-3" : "w-16 gap-0"}`}>
               <div className="flex min-w-0 items-center gap-3">
-                <img onClick={() => navigate("/dashboard")} className={`h-12 cursor-pointer object-contain transition-all duration-100 ${isMobile ? "max-w-[92px]" : isSidebarOpen ? "max-w-[112px]" : "mx-auto max-w-[36px]"}`} src={logo} alt="WONO" />
+                <img onClick={() => navigate("/dashboard")} className={`h-12 cursor-pointer object-contain transition-all duration-100 ${isMobile ? "max-w-[108px]" : isSidebarOpen ? "max-w-[168px]" : "mx-auto max-w-[36px]"}`} src={logo} alt="WONO" />
                 {!isMobile && isSidebarOpen && companyLogo ? (
                   <>
                     <span className="h-8 w-px shrink-0 bg-slate-200" aria-hidden="true" />

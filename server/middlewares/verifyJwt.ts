@@ -1,7 +1,8 @@
 import jwt from "jsonwebtoken";
+import type { Request } from "express";
 import Partner from "../models/Partner.js";
 
-export interface AuthedRequest extends Express.Request {
+export interface AuthedRequest extends Request {
   partnerId?: string;
   partnerEmail?: string;
 }

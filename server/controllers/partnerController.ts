@@ -55,65 +55,127 @@ export const getMe = async (req: AuthedRequest, res: Response, next: NextFunctio
 // GET /api/partners/me/dashboard-analytics
 // Uses only persisted partner operations. Counts are intentionally kept as
 // counts because commission ledger entries can use different currencies.
+// `performance` buckets the same records into weekly / monthly / yearly windows,
+// per service and across the whole account, for the dashboard charts.
+type AnalyticsRow = { service: string; status: string; createdAt: Date };
+type PeriodStats = {
+  commissions: number[];
+  followUps: number[];
+  paid: number;
+  pending: number;
+  open: number;
+  resolved: number;
+};
+type PeriodBucket = { key: string; label: string };
+
 export const getDashboardAnalytics = async (req: AuthedRequest, res: Response, next: NextFunction) => {
   try {
     const partner = await Partner.findById(req.partnerId).select("services").lean();
     if (!partner) return res.status(404).json({ message: "Partner not found." });
 
-    const since = new Date();
-    since.setUTCMonth(since.getUTCMonth() - 5, 1);
-    since.setUTCHours(0, 0, 0, 0);
-
-    const [commissionCounts, followUpCounts, commissionMonths, followUpMonths] = await Promise.all([
-      Commission.aggregate([
-        { $match: { partnerId: partner._id } },
-        { $group: { _id: { service: "$service", status: "$status" }, count: { $sum: 1 } } },
-      ]),
-      FollowUp.aggregate([
-        { $match: { partnerId: partner._id } },
-        { $group: { _id: { service: "$service", status: "$status" }, count: { $sum: 1 } } },
-      ]),
-      Commission.aggregate([
-        { $match: { partnerId: partner._id, createdAt: { $gte: since } } },
-        { $group: { _id: { $dateToString: { format: "%Y-%m", date: "$createdAt" } }, count: { $sum: 1 } } },
-      ]),
-      FollowUp.aggregate([
-        { $match: { partnerId: partner._id, createdAt: { $gte: since } } },
-        { $group: { _id: { $dateToString: { format: "%Y-%m", date: "$createdAt" } }, count: { $sum: 1 } } },
-      ]),
+    const [commissionDocs, followUpDocs] = await Promise.all([
+      Commission.find({ partnerId: partner._id }).select("service status createdAt").lean(),
+      FollowUp.find({ partnerId: partner._id }).select("service status createdAt").lean(),
     ]);
+    const commissionRows = commissionDocs as unknown as AnalyticsRow[];
+    const followUpRows = followUpDocs as unknown as AnalyticsRow[];
 
-    const countFor = (rows: Array<{ _id: { service: string; status: string }; count: number }>, service: string, status: string) =>
-      rows.find((row) => row._id.service === service && row._id.status === status)?.count || 0;
+    const now = new Date();
+    const dayKey = (date: Date) => date.toISOString().slice(0, 10);
+    const monthKey = (date: Date) => date.toISOString().slice(0, 7);
+    const yearKey = (date: Date) => String(date.getUTCFullYear());
+
+    const buildPeriod = (buckets: PeriodBucket[], keyOf: (date: Date) => string) => {
+      const positions = new Map(buckets.map((bucket, position) => [bucket.key, position]));
+      const createStats = (): PeriodStats => ({
+        commissions: buckets.map(() => 0),
+        followUps: buckets.map(() => 0),
+        paid: 0,
+        pending: 0,
+        open: 0,
+        resolved: 0,
+      });
+      const overall = createStats();
+      const services: Record<string, PeriodStats> = {};
+
+      const collect = (rows: AnalyticsRow[], kind: "commission" | "followUp") => {
+        rows.forEach((row) => {
+          const created = new Date(row.createdAt);
+          if (Number.isNaN(created.getTime())) return;
+          const position = positions.get(keyOf(created));
+          if (position === undefined) return;
+          const stats = (services[row.service] ??= createStats());
+          if (kind === "commission") {
+            overall.commissions[position] += 1;
+            stats.commissions[position] += 1;
+            if (row.status === "paid") {
+              overall.paid += 1;
+              stats.paid += 1;
+            } else {
+              overall.pending += 1;
+              stats.pending += 1;
+            }
+          } else {
+            overall.followUps[position] += 1;
+            stats.followUps[position] += 1;
+            if (row.status === "resolved") {
+              overall.resolved += 1;
+              stats.resolved += 1;
+            } else {
+              overall.open += 1;
+              stats.open += 1;
+            }
+          }
+        });
+      };
+
+      collect(commissionRows, "commission");
+      collect(followUpRows, "followUp");
+      return { labels: buckets.map((bucket) => bucket.label), overall, services };
+    };
+
+    const weekdayLabel = new Intl.DateTimeFormat("en-US", { weekday: "short", timeZone: "UTC" });
+    const monthLabel = new Intl.DateTimeFormat("en-US", { month: "short", timeZone: "UTC" });
+
+    const dayBuckets = Array.from({ length: 7 }, (_, offset) => {
+      const date = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - (6 - offset)));
+      return { key: dayKey(date), label: weekdayLabel.format(date) };
+    });
+    const monthBuckets = Array.from({ length: 6 }, (_, offset) => {
+      const date = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - (5 - offset), 1));
+      return { key: monthKey(date), label: monthLabel.format(date) };
+    });
+    const yearBuckets = Array.from({ length: 5 }, (_, offset) => {
+      const year = now.getUTCFullYear() - (4 - offset);
+      return { key: String(year), label: String(year) };
+    });
+
+    const weekly = buildPeriod(dayBuckets, dayKey);
+    const monthly = buildPeriod(monthBuckets, monthKey);
+    const yearly = buildPeriod(yearBuckets, yearKey);
+
+    const countFor = (rows: AnalyticsRow[], service: string, status: string) =>
+      rows.filter((row) => row.service === service && row.status === status).length;
 
     const services = partner.services.map((entry) => ({
       service: entry.service,
       markets: entry.marketsServed?.length || 0,
       offerings: entry.servicesOffered?.length || 0,
-      paidCommissions: countFor(commissionCounts, entry.service, "paid"),
-      pendingCommissions: countFor(commissionCounts, entry.service, "pending"),
-      openFollowUps: countFor(followUpCounts, entry.service, "open"),
-      resolvedFollowUps: countFor(followUpCounts, entry.service, "resolved"),
+      paidCommissions: countFor(commissionRows, entry.service, "paid"),
+      pendingCommissions: countFor(commissionRows, entry.service, "pending"),
+      openFollowUps: countFor(followUpRows, entry.service, "open"),
+      resolvedFollowUps: countFor(followUpRows, entry.service, "resolved"),
     }));
-
-    const monthlyMap = new Map<string, { commissions: number; followUps: number }>();
-    for (let offset = 0; offset < 6; offset += 1) {
-      const date = new Date(Date.UTC(since.getUTCFullYear(), since.getUTCMonth() + offset, 1));
-      monthlyMap.set(date.toISOString().slice(0, 7), { commissions: 0, followUps: 0 });
-    }
-    commissionMonths.forEach((row: { _id: string; count: number }) => {
-      const item = monthlyMap.get(row._id);
-      if (item) item.commissions = row.count;
-    });
-    followUpMonths.forEach((row: { _id: string; count: number }) => {
-      const item = monthlyMap.get(row._id);
-      if (item) item.followUps = row.count;
-    });
 
     return res.status(200).json({
       data: {
         services,
-        monthlyActivity: Array.from(monthlyMap, ([month, counts]) => ({ month, ...counts })),
+        monthlyActivity: monthBuckets.map((bucket, position) => ({
+          month: bucket.key,
+          commissions: monthly.overall.commissions[position],
+          followUps: monthly.overall.followUps[position],
+        })),
+        performance: { weekly, monthly, yearly },
       },
     });
   } catch (error) {

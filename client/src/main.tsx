@@ -12,6 +12,12 @@ import { store, persistor } from "./redux/store";
 
 const queryClient = new QueryClient();
 
+// Never let the browser restore a previous scroll offset on load: the shell
+// always opens a module at the top of the page.
+if ("scrollRestoration" in window.history) {
+  window.history.scrollRestoration = "manual";
+}
+
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <Provider store={store}>

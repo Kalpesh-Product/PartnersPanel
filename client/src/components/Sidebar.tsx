@@ -206,23 +206,37 @@ const Sidebar = ({ services, activeItem, onProfile, onSignOut, onCloseDrawer }: 
   const query = moduleSearch.trim().toLowerCase();
   const isSectionOpen = (key: string) => openSections[key] ?? true;
   const matches = (...labels: string[]) => !query || labels.some((label) => label.toLowerCase().includes(query));
-  const resolvedActiveItem = activeItem || (location.pathname.startsWith("/profile") ? "profile" : "dashboard");
+  const activeService = location.pathname.startsWith("/services/")
+    ? location.pathname.split("/")[2] as PartnerService | undefined
+    : undefined;
+  const activeServiceModule = location.hash.replace(/^#/, "");
+  const resolvedActiveItem = activeItem || (
+    location.pathname.startsWith("/profile")
+      ? "profile"
+      : location.pathname.startsWith("/customer-support")
+        ? "support"
+        : activeService
+          ? activeServiceModule
+            ? `${activeService}-${activeServiceModule}`
+            : `${activeService}-dashboard`
+          : "dashboard"
+  );
 
   const closeDrawer = () => onCloseDrawer?.();
 
   const commonItems = [
-    { key: "dashboard", label: "Dashboard", icon: LayoutDashboard },
-    { key: "support", label: "Customer Support", icon: Headphones },
+    { key: "dashboard", label: "Dashboard", icon: LayoutDashboard, route: "/dashboard" },
+    { key: "support", label: "Customer Support", icon: Headphones, route: "/customer-support" },
   ].filter((item) => matches(item.label));
 
   const serviceGroups = services
     .map((service) => {
       const copy = serviceDashboardCopy[service];
       const children = [
-        { key: `${service}-leads`, label: copy.lead, icon: ClipboardList },
-        { key: `${service}-requests`, label: copy.request, icon: TicketCheck },
-        { key: `${service}-wallet`, label: `${copy.short} Commission Wallet`, icon: Wallet },
-        { key: `${service}-analytics`, label: copy.analytics, icon: BarChart3 },
+        { key: `${service}-leads`, module: "leads", label: copy.lead, icon: ClipboardList },
+        { key: `${service}-requests`, module: "requests", label: copy.request, icon: TicketCheck },
+        { key: `${service}-wallet`, module: "wallet", label: `${copy.short} Commission Wallet`, icon: Wallet },
+        { key: `${service}-analytics`, module: "analytics", label: copy.analytics, icon: BarChart3 },
       ].filter((child) => matches(child.label));
       return { service, copy, children };
     })
@@ -282,7 +296,7 @@ const Sidebar = ({ services, activeItem, onProfile, onSignOut, onCloseDrawer }: 
       <div className="hideScrollBar flex-1 space-y-0 overflow-y-auto pb-3">
         <div className="px-4 pt-1">
           <div className="space-y-1">
-            {commonItems.map(({ key, label, icon }) => (
+            {commonItems.map(({ key, label, icon, route }) => (
               <NavItem
                 key={key}
                 label={label}
@@ -290,7 +304,7 @@ const Sidebar = ({ services, activeItem, onProfile, onSignOut, onCloseDrawer }: 
                 collapsed={collapsed}
                 active={resolvedActiveItem === key}
                 onClick={() => {
-                  if (key === "dashboard") navigate("/dashboard");
+                  navigate(route);
                   closeDrawer();
                 }}
               />
@@ -320,10 +334,9 @@ const Sidebar = ({ services, activeItem, onProfile, onSignOut, onCloseDrawer }: 
                           collapsed={collapsed}
                           hasChildren
                           isOpen={groupOpen}
+                          active={resolvedActiveItem === `${service}-dashboard`}
                           onClick={() => {
-                            if (!searching && !collapsed) {
-                              setOpenGroups((current) => ({ ...current, [service]: !groupOpen }));
-                            }
+                            navigate(`/services/${service}`);
                             closeDrawer();
                           }}
                           onToggleChildren={() => {
@@ -336,7 +349,7 @@ const Sidebar = ({ services, activeItem, onProfile, onSignOut, onCloseDrawer }: 
                         />
                         {groupOpen && !collapsed ? (
                           <div className="mt-1 flex flex-col gap-1">
-                            {children.map(({ key, label, icon }) => (
+                            {children.map(({ key, module, label, icon }) => (
                               <NavItem
                                 key={key}
                                 label={label}
@@ -344,7 +357,10 @@ const Sidebar = ({ services, activeItem, onProfile, onSignOut, onCloseDrawer }: 
                                 depth={1}
                                 collapsed={collapsed}
                                 active={resolvedActiveItem === key}
-                                onClick={closeDrawer}
+                                onClick={() => {
+                                  navigate(`/services/${service}#${module}`);
+                                  closeDrawer();
+                                }}
                               />
                             ))}
                           </div>
