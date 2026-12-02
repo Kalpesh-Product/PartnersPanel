@@ -1,12 +1,12 @@
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { Check, X } from "lucide-react";
 import {
-  ANNUAL_SAVE_PERCENT,
   upgradeOptionsFor,
   type PartnerPlanKey,
   type UpgradePlanOption,
 } from "../../lib/partnerPlans";
+import api from "../../lib/axios";
 
 // Port of HostPanel's UpgradePlanModal (pages/Dashboard/FrontendDashboard/
 // ModuleCardsLanding.tsx) — same backdrop, header, Monthly/Annual segmented
@@ -21,13 +21,35 @@ interface UpgradePlanModalProps {
 
 const UpgradePlanModal = ({ currentPlan, requestedPlan, submittingPlan, onClose, onRequest }: UpgradePlanModalProps) => {
   const [billingCycle, setBillingCycle] = useState<"monthly" | "annual">("monthly");
-  const options = upgradeOptionsFor(currentPlan);
+  const [remotePlans, setRemotePlans] = useState<Record<string, { monthlyPrice: number; annualPrice: number; leadAllowance: number; isActive: boolean }> | null>(null);
+  const [currency, setCurrency] = useState("USD");
+  useEffect(() => {
+    let active = true;
+    api.get("/partners/plans").then(({ data }) => {
+      if (!active || !data?.data) return;
+      setRemotePlans(data.data.plans || null);
+      setCurrency(data.data.currency || "USD");
+    }).catch(() => undefined);
+    return () => { active = false; };
+  }, []);
+  const options = useMemo(() => upgradeOptionsFor(currentPlan).map((option) => {
+    const remote = remotePlans?.[option.key];
+    if (!remote) return option;
+    return {
+      ...option,
+      monthlyPrice: remote.monthlyPrice,
+      annualPrice: remote.annualPrice,
+      leadAllowance: remote.leadAllowance,
+      currency,
+      features: [`${remote.leadAllowance} new leads each month`, ...option.features.slice(1)],
+    };
+  }).filter((option) => remotePlans?.[option.key]?.isActive !== false), [currency, currentPlan, remotePlans]);
   if (options.length === 0) return null;
 
   const priceLabel = (option: UpgradePlanOption) => {
-    if (option.monthlyPrice == null) return "Personalised";
-    const price = billingCycle === "annual" ? Math.round(option.monthlyPrice * (1 - ANNUAL_SAVE_PERCENT / 100)) : option.monthlyPrice;
-    return `$${price} / month`;
+    const price = billingCycle === "annual" ? option.annualPrice : option.monthlyPrice;
+    if (price == null || price <= 0) return "Personalised";
+    return `${option.currency || currency} ${price} / ${billingCycle === "annual" ? "year" : "month"}`;
   };
 
   return createPortal(
@@ -64,7 +86,7 @@ const UpgradePlanModal = ({ currentPlan, requestedPlan, submittingPlan, onClose,
                 {cycle}
                 {cycle === "annual" ? (
                   <span className="rounded-full bg-[#dff5ea] px-2 py-0.5 text-[10px] font-pmedium text-[#16b26a]">
-                    Save up to {ANNUAL_SAVE_PERCENT}%
+                    Annual billing
                   </span>
                 ) : null}
               </button>

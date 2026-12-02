@@ -5,6 +5,7 @@ import Partner from "../models/Partner.js";
 import PartnerServiceAccessRequest from "../models/PartnerServiceAccessRequest.js";
 import Commission from "../models/Commission.js";
 import FollowUp from "../models/FollowUp.js";
+import PartnerServiceCase from "../models/PartnerServiceCase.js";
 import { PARTNER_SERVICES, isPartnerService, type PartnerService } from "../constants/partnerServices.js";
 import { deleteFileFromS3, uploadFileToS3 } from "../config/s3config.js";
 import { validateStrongPassword } from "../utils/password.js";
@@ -58,14 +59,46 @@ export const getMe = async (req: AuthedRequest, res: Response, next: NextFunctio
 // `performance` buckets the same records into weekly / monthly / yearly windows,
 // per service and across the whole account, for the dashboard charts.
 type AnalyticsRow = { service: string; status: string; createdAt: Date };
+type CaseAnalyticsRow = AnalyticsRow & {
+  _id?: unknown;
+  caseRef?: string;
+  updatedAt?: Date;
+  partnerResponseDueAt?: Date | null;
+  clientSnapshot?: { fullName?: string };
+  requestDetails?: { visaType?: string; destinationCountry?: string; destinationState?: string };
+};
+type FollowUpAnalyticsRow = AnalyticsRow & {
+  _id?: unknown;
+  leadRefCode?: string;
+  clientName?: string;
+  waitingOn?: string;
+  reason?: string;
+  dueAt?: Date;
+  lastResponseAt?: Date;
+};
 type PeriodStats = {
   commissions: number[];
   followUps: number[];
+  cases: number[];
   paid: number;
   pending: number;
   open: number;
   resolved: number;
 };
+
+// Case status buckets reused by both the all-time service scorecard and the
+// per-period trend so the client can compare services on identical terms.
+const AWAITING_CASE_STATUSES = ["partner_selection", "awaiting_partner"];
+const ACTIVE_CASE_STATUSES = [
+  "accepted_awaiting_quote",
+  "quote_received",
+  "negotiating",
+  "quote_accepted",
+  "payment_pending",
+  "payment_confirmed",
+  "in_progress",
+];
+const CLOSED_CASE_STATUSES = ["partner_declined", "partner_response_expired", "quote_declined", "cancelled"];
 type PeriodBucket = { key: string; label: string };
 
 export const getDashboardAnalytics = async (req: AuthedRequest, res: Response, next: NextFunction) => {
@@ -73,12 +106,20 @@ export const getDashboardAnalytics = async (req: AuthedRequest, res: Response, n
     const partner = await Partner.findById(req.partnerId).select("services").lean();
     if (!partner) return res.status(404).json({ message: "Partner not found." });
 
-    const [commissionDocs, followUpDocs] = await Promise.all([
+    const [commissionDocs, followUpDocs, caseDocs] = await Promise.all([
       Commission.find({ partnerId: partner._id }).select("service status createdAt").lean(),
-      FollowUp.find({ partnerId: partner._id }).select("service status createdAt").lean(),
+      FollowUp.find({ partnerId: partner._id })
+        .select("service status createdAt leadRefCode clientName waitingOn reason dueAt lastResponseAt")
+        .lean(),
+      PartnerServiceCase.find({ selectedPartnerId: partner._id })
+        .select(
+          "service status createdAt updatedAt caseRef partnerResponseDueAt clientSnapshot.fullName requestDetails.visaType requestDetails.destinationCountry requestDetails.destinationState",
+        )
+        .lean(),
     ]);
     const commissionRows = commissionDocs as unknown as AnalyticsRow[];
-    const followUpRows = followUpDocs as unknown as AnalyticsRow[];
+    const followUpRows = followUpDocs as unknown as FollowUpAnalyticsRow[];
+    const caseRows = caseDocs as unknown as CaseAnalyticsRow[];
 
     const now = new Date();
     const dayKey = (date: Date) => date.toISOString().slice(0, 10);
@@ -90,6 +131,7 @@ export const getDashboardAnalytics = async (req: AuthedRequest, res: Response, n
       const createStats = (): PeriodStats => ({
         commissions: buckets.map(() => 0),
         followUps: buckets.map(() => 0),
+        cases: buckets.map(() => 0),
         paid: 0,
         pending: 0,
         open: 0,
@@ -98,7 +140,7 @@ export const getDashboardAnalytics = async (req: AuthedRequest, res: Response, n
       const overall = createStats();
       const services: Record<string, PeriodStats> = {};
 
-      const collect = (rows: AnalyticsRow[], kind: "commission" | "followUp") => {
+      const collect = (rows: AnalyticsRow[], kind: "commission" | "followUp" | "case") => {
         rows.forEach((row) => {
           const created = new Date(row.createdAt);
           if (Number.isNaN(created.getTime())) return;
@@ -115,7 +157,7 @@ export const getDashboardAnalytics = async (req: AuthedRequest, res: Response, n
               overall.pending += 1;
               stats.pending += 1;
             }
-          } else {
+          } else if (kind === "followUp") {
             overall.followUps[position] += 1;
             stats.followUps[position] += 1;
             if (row.status === "resolved") {
@@ -125,12 +167,16 @@ export const getDashboardAnalytics = async (req: AuthedRequest, res: Response, n
               overall.open += 1;
               stats.open += 1;
             }
+          } else {
+            overall.cases[position] += 1;
+            stats.cases[position] += 1;
           }
         });
       };
 
       collect(commissionRows, "commission");
       collect(followUpRows, "followUp");
+      collect(caseRows, "case");
       return { labels: buckets.map((bucket) => bucket.label), overall, services };
     };
 
@@ -156,6 +202,8 @@ export const getDashboardAnalytics = async (req: AuthedRequest, res: Response, n
 
     const countFor = (rows: AnalyticsRow[], service: string, status: string) =>
       rows.filter((row) => row.service === service && row.status === status).length;
+    const countCases = (service: string, statuses: string[]) =>
+      caseRows.filter((row) => row.service === service && statuses.includes(row.status)).length;
 
     const services = partner.services.map((entry) => ({
       service: entry.service,
@@ -165,15 +213,85 @@ export const getDashboardAnalytics = async (req: AuthedRequest, res: Response, n
       pendingCommissions: countFor(commissionRows, entry.service, "pending"),
       openFollowUps: countFor(followUpRows, entry.service, "open"),
       resolvedFollowUps: countFor(followUpRows, entry.service, "resolved"),
+      totalCases: caseRows.filter((row) => row.service === entry.service).length,
+      awaitingCases: countCases(entry.service, AWAITING_CASE_STATUSES),
+      activeCases: countCases(entry.service, ACTIVE_CASE_STATUSES),
+      completedCases: countFor(caseRows, entry.service, "completed"),
+      closedCases: countCases(entry.service, CLOSED_CASE_STATUSES),
     }));
+
+    // Latest leads assigned to this partner, so the dashboard's Recent Leads
+    // panel shows real records instead of a permanent empty state.
+    const timeOf = (value?: Date | null) => {
+      if (!value) return 0;
+      const date = new Date(value);
+      return Number.isNaN(date.getTime()) ? 0 : date.getTime();
+    };
+    const recentLeads = [...caseRows]
+      .sort((left, right) => timeOf(right.createdAt) - timeOf(left.createdAt))
+      .slice(0, 5)
+      .map((row) => {
+        const destination = [row.requestDetails?.destinationCountry, row.requestDetails?.destinationState]
+          .filter(Boolean)
+          .join(", ");
+        return {
+          id: String(row._id ?? row.caseRef ?? ""),
+          caseRef: row.caseRef || "",
+          service: row.service,
+          clientName: row.clientSnapshot?.fullName || "Client",
+          status: row.status,
+          detail: [row.requestDetails?.visaType, destination].filter(Boolean).join(" · "),
+          createdAt: row.createdAt,
+        };
+      });
+
+    // Open Requests combines leads waiting on the partner with staff-logged
+    // follow-ups that are still open, ordered by the nearest due date.
+    const dueTime = (value?: Date | null) => (value ? timeOf(value) || Number.MAX_SAFE_INTEGER : Number.MAX_SAFE_INTEGER);
+    const openRequests = [
+      ...caseRows
+        .filter((row) => row.status === "awaiting_partner")
+        .map((row) => ({
+          id: `lead-${String(row._id ?? row.caseRef ?? "")}`,
+          kind: "lead" as const,
+          service: row.service,
+          clientName: row.clientSnapshot?.fullName || "Client",
+          reference: row.caseRef || "",
+          detail:
+            row.requestDetails?.visaType ||
+            [row.requestDetails?.destinationCountry, row.requestDetails?.destinationState].filter(Boolean).join(", ") ||
+            "Awaiting your response",
+          status: row.status,
+          dueAt: row.partnerResponseDueAt || null,
+          createdAt: row.createdAt,
+        })),
+      ...followUpRows
+        .filter((row) => row.status === "open")
+        .map((row) => ({
+          id: `follow-up-${String(row._id ?? row.leadRefCode ?? "")}`,
+          kind: "followUp" as const,
+          service: row.service,
+          clientName: row.clientName || "Client",
+          reference: row.leadRefCode || "",
+          detail: row.reason || (row.waitingOn === "partner" ? "Waiting on your response" : "Waiting on the client"),
+          status: row.waitingOn === "partner" ? "partner" : "client",
+          dueAt: row.dueAt || null,
+          createdAt: row.createdAt,
+        })),
+    ]
+      .sort((left, right) => dueTime(left.dueAt) - dueTime(right.dueAt) || timeOf(right.createdAt) - timeOf(left.createdAt))
+      .slice(0, 6);
 
     return res.status(200).json({
       data: {
         services,
+        recentLeads,
+        openRequests,
         monthlyActivity: monthBuckets.map((bucket, position) => ({
           month: bucket.key,
           commissions: monthly.overall.commissions[position],
           followUps: monthly.overall.followUps[position],
+          cases: monthly.overall.cases[position],
         })),
         performance: { weekly, monthly, yearly },
       },

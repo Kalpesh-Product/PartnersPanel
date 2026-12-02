@@ -210,14 +210,19 @@ const Sidebar = ({ services, activeItem, onProfile, onSignOut, onCloseDrawer }: 
     ? location.pathname.split("/")[2] as PartnerService | undefined
     : undefined;
   const activeServiceModule = location.hash.replace(/^#/, "");
+  const routeServiceModule = activeService && (
+    location.pathname === `/services/${activeService}/leads` || location.pathname.startsWith(`/services/${activeService}/leads/`)
+  )
+    ? "leads"
+    : "";
   const resolvedActiveItem = activeItem || (
     location.pathname.startsWith("/profile")
       ? "profile"
       : location.pathname.startsWith("/customer-support")
         ? "support"
         : activeService
-          ? activeServiceModule
-            ? `${activeService}-${activeServiceModule}`
+          ? routeServiceModule || activeServiceModule
+            ? `${activeService}-${routeServiceModule || activeServiceModule}`
             : `${activeService}-dashboard`
           : "dashboard"
   );
@@ -358,7 +363,7 @@ const Sidebar = ({ services, activeItem, onProfile, onSignOut, onCloseDrawer }: 
                                 collapsed={collapsed}
                                 active={resolvedActiveItem === key}
                                 onClick={() => {
-                                  navigate(`/services/${service}#${module}`);
+                                  navigate(module === "leads" ? `/services/${service}/leads` : `/services/${service}#${module}`);
                                   closeDrawer();
                                 }}
                               />

@@ -24,6 +24,8 @@ import { useAppShell } from "../context/appShellContext";
 import { SERVICE_LABELS, type PartnerService } from "../lib/partnerServices";
 import SupportDataTable, { type SupportColumn } from "../components/support/SupportDataTable";
 import { useAppConfirm } from "../components/support/AppConfirmProvider";
+import ModuleHeader from "../components/support/ModuleHeader";
+import MetricCardGrid, { type MetricCard } from "../components/support/MetricCardGrid";
 
 // Same two modules HostPanel exposes under Customer Support — "Issues Raised"
 // and "Resolved Issues" — with the same composition (header, stat cards,
@@ -49,16 +51,6 @@ type SupportTicket = {
   closedByPartnerAt?: string;
   createdAt: string;
 };
-type MetricCard = {
-  label: string;
-  value: number;
-  note: string;
-  icon: LucideIcon;
-  tone: string;
-  accent?: string;
-  labelTone?: string;
-};
-
 const RESOLVED_STATUSES: TicketStatus[] = ["Resolved", "Closed", "Rejected"];
 const ACCEPTED_ATTACHMENT_TYPES = ["image/jpeg", "image/png", "image/webp", "application/pdf", "text/csv"];
 const MAX_ATTACHMENTS = 5;
@@ -845,44 +837,20 @@ const CustomerSupportPage = ({ modulePage }: { modulePage?: "raised" | "resolved
 
   return (
     <div className="flex flex-col gap-4">
-              {/* Header */}
-              <div className="mb-3 flex flex-col items-start justify-between gap-2 md:flex-row md:items-end">
-                <div className="min-w-0">
-                  <h1 className="flex items-center gap-2 text-lg font-pmedium uppercase tracking-tight text-primary sm:text-xl">
-                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-accent">
-                      <ActiveTabIcon size={16} />
-                    </span>
-                    {activeTab === "raised" ? "Issues Raised" : "Resolved Issues"}
-                  </h1>
-                  <p className="mt-1 text-xs font-pmedium text-slate-500">
-                    {activeTab === "raised"
-                      ? "Raise issues to the WONO Team — every ticket is sent for reference and resolution."
-                      : "Review resolved, closed and rejected ticket history."}
-                  </p>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
+              <ModuleHeader
+                icon={ActiveTabIcon}
+                title={activeTab === "raised" ? "Issues Raised" : "Resolved Issues"}
+                subtitle={activeTab === "raised"
+                  ? "Raise issues to the WONO Team — every ticket is sent for reference and resolution."
+                  : "Review resolved, closed and rejected ticket history."}
+                actions={
                   <span className="rounded-full border border-blue-100 bg-blue-50 px-3 py-1.5 text-[9px] font-pmedium uppercase tracking-[0.08em] text-blue-600">
                     {currentTickets.length} {activeTab === "raised" ? "active" : "completed"} tickets
                   </span>
-                </div>
-              </div>
+                }
+              />
 
-              {/* Stat cards */}
-              <div className="mb-3 grid shrink-0 grid-cols-2 gap-3 md:grid-cols-4">
-                {metricCards.map(({ label, value, note, icon: Icon, tone, accent, labelTone }) => (
-                  <div
-                    key={label}
-                    className={`flex items-center justify-between gap-3 rounded-2xl border border-slate-100 bg-white p-4 shadow-sm transition-all hover:shadow-md ${accent || ""}`}
-                  >
-                    <div className="min-w-0">
-                      <p className={`mb-1 text-[10px] font-pmedium uppercase tracking-widest ${labelTone || "text-slate-400"}`}>{label}</p>
-                      <p className="text-[18px] font-pmedium leading-none text-slate-900">{value}</p>
-                      <p className="mt-1.5 truncate text-[9px] font-pmedium text-slate-400">{note}</p>
-                    </div>
-                    <div className={`shrink-0 rounded-2xl p-2 ${tone}`}><Icon size={16} /></div>
-                  </div>
-                ))}
-              </div>
+              <MetricCardGrid cards={metricCards} />
 
               {/* Tabs (only when both modules share one page) */}
               {!modulePage ? (

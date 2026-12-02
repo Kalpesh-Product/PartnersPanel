@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { useSelector } from "react-redux";
+import { useNavigate } from "react-router-dom";
 import {
   Activity,
   ArrowRight,
@@ -22,8 +23,9 @@ import {
 import { toast } from "sonner";
 import api from "../lib/axios";
 import type { RootState } from "../redux/store";
-import { PARTNER_SERVICES } from "../lib/partnerServices";
+import { PARTNER_SERVICES, SERVICE_LABELS, type PartnerService } from "../lib/partnerServices";
 import { serviceDashboardCopy } from "../lib/partnerDashboard";
+import { VISA_CASE_STATUS_LABELS, visaCaseStatusTone } from "../types/visaCase";
 import {
   PARTNER_LEAD_ALLOWANCE,
   PARTNER_PLAN_LABELS,
@@ -48,13 +50,25 @@ const greetingForNow = () => {
 const todayLabel = () =>
   new Intl.DateTimeFormat("en-US", { weekday: "long", day: "numeric", month: "long", year: "numeric" }).format(new Date());
 
+const shortDate = (value?: string | null) => {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  return new Intl.DateTimeFormat("en-US", { day: "numeric", month: "short" }).format(date);
+};
+
+const serviceShortName = (service: PartnerService) =>
+  serviceDashboardCopy[service]?.short || SERVICE_LABELS[service] || String(service);
+
 const DashboardPage = () => {
   const user = useSelector((state: RootState) => state.auth.user);
   const { profile, services, setProfile } = useAppShell();
+  const navigate = useNavigate();
   const [upgradeOpen, setUpgradeOpen] = useState(false);
   const [requestAccessOpen, setRequestAccessOpen] = useState(false);
   const [serviceRequests, setServiceRequests] = useState<ServiceAccessRequest[]>([]);
   const [analytics, setAnalytics] = useState<PartnerDashboardAnalytics | null>(null);
+  const [planAllowances, setPlanAllowances] = useState<Partial<Record<PartnerPlanKey, number>>>({});
   const [submittingPlan, setSubmittingPlan] = useState<string | null>(null);
 
   const refreshServiceRequests = useCallback(async () => {
@@ -82,6 +96,19 @@ const DashboardPage = () => {
 
   useEffect(() => {
     let active = true;
+    api.get("/partners/plans").then(({ data }) => {
+      if (!active || !data?.data?.plans) return;
+      setPlanAllowances({
+        free: data.data.plans.free?.leadAllowance,
+        starter: data.data.plans.starter?.leadAllowance,
+        growth: data.data.plans.growth?.leadAllowance,
+      });
+    }).catch(() => undefined);
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
     api.get("/partners/me/dashboard-analytics")
       .then(({ data }) => {
         if (active && data?.data) setAnalytics(data.data as PartnerDashboardAnalytics);
@@ -97,10 +124,14 @@ const DashboardPage = () => {
   const handlePlanRequest = async (plan: string, billingCycle: "monthly" | "annual") => {
     setSubmittingPlan(plan);
     try {
-      const { data } = await api.post("/partners/me/plan-request", { plan, billingCycle });
+      const { data } = await api.post("/partners/me/plan-checkout", { plan, billingCycle });
+      if (data?.checkoutUrl) {
+        window.location.assign(data.checkoutUrl);
+        return;
+      }
       setProfile((current) => (current ? { ...current, planRequest: data?.data ?? { plan, billingCycle, status: "pending" } } : current));
       setUpgradeOpen(false);
-      toast.success(`Upgrade request for the ${plan} plan sent to the WONO team.`);
+      toast.success(data?.message || `Upgrade request for the ${plan} plan sent to the WONO team.`);
     } catch (error: unknown) {
       const message = (error as { response?: { data?: { message?: string } } })?.response?.data?.message;
       toast.error(message || "Could not send the upgrade request. Please try again.");
@@ -113,7 +144,7 @@ const DashboardPage = () => {
   const firstName = ownerName.split(" ")[0];
   const plan = profile.plan || "free";
   const planLabel = PARTNER_PLAN_LABELS[plan];
-  const leadAllowance = PARTNER_LEAD_ALLOWANCE[plan];
+  const leadAllowance = planAllowances[plan] ?? PARTNER_LEAD_ALLOWANCE[plan];
   const leadsUsed = profile.leadsClosed || 0;
   const pendingPlan = profile.planRequest?.status === "pending" ? PARTNER_PLAN_LABELS[profile.planRequest.plan as PartnerPlanKey] : null;
   const hasUpgrades = plan !== "growth";
@@ -129,14 +160,41 @@ const DashboardPage = () => {
   );
   const allAvailableRequested = availableServices.length > 0 && availableServices.every((service) => pendingServices.has(service));
 
+  // Live roll-up of every enabled service, so the pulse row reflects the same
+  // persisted cases, commissions and follow-ups the charts below use.
+  const analyticsTotals = (analytics?.services || []).reduce(
+    (totals, entry) => ({
+      cases: totals.cases + (entry.totalCases || 0),
+      awaiting: totals.awaiting + (entry.awaitingCases || 0),
+      active: totals.active + (entry.activeCases || 0),
+      completed: totals.completed + (entry.completedCases || 0),
+      paid: totals.paid + entry.paidCommissions,
+      pending: totals.pending + entry.pendingCommissions,
+      openFollowUps: totals.openFollowUps + entry.openFollowUps,
+    }),
+    { cases: 0, awaiting: 0, active: 0, completed: 0, paid: 0, pending: 0, openFollowUps: 0 },
+  );
+
   const summaryCards = [
-    { label: isMultiService ? "Active VAS Partnerships" : `New ${serviceDashboardCopy[services[0]].short} Leads`, value: isMultiService ? services.length : 0, sub: isMultiService ? "Approved services" : "No new leads yet", icon: BriefcaseBusiness, color: "#2563EB" },
-    { label: "Total Leads", value: 0, sub: "Live activity appears here", icon: CalendarDays, color: "#059669" },
-    { label: "Open Requests", value: 0, sub: "Nothing pending", icon: TicketCheck, color: "#EA580C" },
-    { label: "In Progress", value: 0, sub: "Queue is clear", icon: Clock3, color: "#7C3AED" },
-    { label: "Commission Earned", value: "$0", sub: "This month", icon: Wallet, color: "#0891B2" },
-    { label: "Pending Payout", value: "$0", sub: "Next settlement", icon: CircleDollarSign, color: "#DB2777" },
+    {
+      label: isMultiService ? "Active VAS Partnerships" : `New ${serviceDashboardCopy[services[0]].short} Leads`,
+      value: isMultiService ? services.length : analyticsTotals.awaiting,
+      sub: isMultiService ? `${analyticsTotals.cases} leads across services` : `${analyticsTotals.cases} total leads`,
+      icon: BriefcaseBusiness,
+      color: "#2563EB",
+    },
+    { label: "Total Leads", value: analyticsTotals.cases, sub: `${analyticsTotals.awaiting} awaiting review`, icon: CalendarDays, color: "#059669" },
+    { label: "Open Requests", value: analyticsTotals.awaiting + analyticsTotals.openFollowUps, sub: analyticsTotals.awaiting || analyticsTotals.openFollowUps ? `${analyticsTotals.awaiting} awaiting · ${analyticsTotals.openFollowUps} follow-ups` : "Nothing pending", icon: TicketCheck, color: "#EA580C" },
+    { label: "In Progress", value: analyticsTotals.active, sub: `${analyticsTotals.completed} completed`, icon: Clock3, color: "#7C3AED" },
+    { label: "Paid Commissions", value: analyticsTotals.paid, sub: "Settled ledger entries", icon: Wallet, color: "#0891B2" },
+    { label: "Pending Commissions", value: analyticsTotals.pending, sub: "Awaiting settlement", icon: CircleDollarSign, color: "#DB2777" },
   ];
+
+  // Real records behind the two bottom panels; both come from the same
+  // dashboard analytics call so there is no extra request per panel.
+  const recentLeads = analytics?.recentLeads ?? [];
+  const openRequests = analytics?.openRequests ?? [];
+  const leadsRoute = services[0] ? `/services/${services[0]}/leads` : "/dashboard";
 
   const quickLinks = [
     { key: "support", label: "Customer Support", description: "Handle open support tickets", icon: HelpCircle },
@@ -301,23 +359,139 @@ const DashboardPage = () => {
 
                   <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
                     <div data-tour="dashboard-recent-leads">
-                      <ActivityPanel eyebrow="Lead activity" title="Recent Leads">
-                        <EmptyState
-                          icon={ClipboardList}
-                          title="No leads yet"
-                          description="New WONO opportunities for your approved services will appear here automatically."
-                          actionLabel="View all leads"
-                        />
+                      <ActivityPanel
+                        eyebrow="Lead activity"
+                        title="Recent Leads"
+                        action={
+                          recentLeads.length ? (
+                            <button
+                              type="button"
+                              onClick={() => navigate(leadsRoute)}
+                              className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white px-3 py-1.5 text-[9px] font-pmedium uppercase tracking-widest text-[#2563EB] transition hover:border-blue-200 hover:bg-blue-50"
+                            >
+                              View all <ArrowRight size={11} />
+                            </button>
+                          ) : undefined
+                        }
+                      >
+                        {recentLeads.length ? (
+                          <div className="flex flex-col gap-2">
+                            {recentLeads.map((lead) => (
+                              <button
+                                key={lead.id}
+                                type="button"
+                                onClick={() => navigate(`/services/${lead.service}/leads`)}
+                                className="group flex w-full items-center gap-3 rounded-xl border border-slate-100 bg-white px-3 py-2.5 text-left transition hover:border-blue-200 hover:bg-blue-50/40"
+                              >
+                                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-[#2563EB] transition group-hover:bg-[#2563EB] group-hover:text-white">
+                                  <ClipboardList size={16} />
+                                </span>
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <p className="truncate text-[12px] font-pmedium text-slate-900">{lead.clientName}</p>
+                                    <span className="shrink-0 text-[9px] font-pmedium text-slate-400">{shortDate(lead.createdAt)}</span>
+                                  </div>
+                                  <p className="mt-0.5 truncate text-[10px] font-pmedium text-slate-500">
+                                    {serviceShortName(lead.service)} · {lead.caseRef}
+                                    {lead.detail ? ` · ${lead.detail}` : ""}
+                                  </p>
+                                </div>
+                                <span
+                                  className={`hidden shrink-0 rounded-full border px-2 py-0.5 text-[8px] font-pmedium uppercase tracking-[0.06em] sm:inline-flex ${visaCaseStatusTone(lead.status)}`}
+                                >
+                                  {VISA_CASE_STATUS_LABELS[lead.status] || lead.status.replaceAll("_", " ")}
+                                </span>
+                              </button>
+                            ))}
+                          </div>
+                        ) : (
+                          <EmptyState
+                            icon={ClipboardList}
+                            title="No leads yet"
+                            description="New WONO opportunities for your approved services will appear here automatically."
+                            actionLabel="View all leads"
+                            onAction={() => navigate(leadsRoute)}
+                          />
+                        )}
                       </ActivityPanel>
                     </div>
                     <div data-tour="dashboard-requests">
-                      <ActivityPanel eyebrow="Service desk" title="Open Requests">
-                        <EmptyState
-                          icon={TicketCheck}
-                          title="Nothing in the queue"
-                          description="Client requests for your services land here and can be tracked until completion."
-                          actionLabel="View all requests"
-                        />
+                      <ActivityPanel
+                        eyebrow="Service desk"
+                        title="Open Requests"
+                        action={
+                          openRequests.length ? (
+                            <button
+                              type="button"
+                              onClick={() => navigate(`/services/${openRequests[0].service}/leads`)}
+                              className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white px-3 py-1.5 text-[9px] font-pmedium uppercase tracking-widest text-[#2563EB] transition hover:border-blue-200 hover:bg-blue-50"
+                            >
+                              View all <ArrowRight size={11} />
+                            </button>
+                          ) : undefined
+                        }
+                      >
+                        {openRequests.length ? (
+                          <div className="flex flex-col gap-2">
+                            {openRequests.map((request) => {
+                              const isFollowUp = request.kind === "followUp";
+                              const waitingOnYou = isFollowUp && request.status === "partner";
+                              const tone = isFollowUp
+                                ? waitingOnYou
+                                  ? "border-amber-200 bg-amber-50 text-amber-700"
+                                  : "border-blue-200 bg-blue-50 text-blue-700"
+                                : visaCaseStatusTone(request.status);
+                              const label = isFollowUp
+                                ? waitingOnYou
+                                  ? "Waiting on you"
+                                  : "Waiting on client"
+                                : VISA_CASE_STATUS_LABELS[request.status] || request.status.replaceAll("_", " ");
+                              return (
+                                <button
+                                  key={request.id}
+                                  type="button"
+                                  onClick={() => navigate(`/services/${request.service}/leads`)}
+                                  className="group flex w-full items-center gap-3 rounded-xl border border-slate-100 bg-white px-3 py-2.5 text-left transition hover:border-blue-200 hover:bg-blue-50/40"
+                                >
+                                  <span
+                                    className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl transition ${
+                                      isFollowUp
+                                        ? "bg-violet-50 text-violet-600 group-hover:bg-violet-600 group-hover:text-white"
+                                        : "bg-amber-50 text-amber-600 group-hover:bg-amber-500 group-hover:text-white"
+                                    }`}
+                                  >
+                                    {isFollowUp ? <Clock3 size={16} /> : <TicketCheck size={16} />}
+                                  </span>
+                                  <div className="min-w-0 flex-1">
+                                    <div className="flex items-center justify-between gap-2">
+                                      <p className="truncate text-[12px] font-pmedium text-slate-900">{request.clientName}</p>
+                                      <span className="shrink-0 text-[9px] font-pmedium text-slate-400">
+                                        {request.dueAt ? `Due ${shortDate(request.dueAt)}` : shortDate(request.createdAt)}
+                                      </span>
+                                    </div>
+                                    <p className="mt-0.5 truncate text-[10px] font-pmedium text-slate-500">
+                                      {isFollowUp ? "Follow-up" : "Lead"} · {serviceShortName(request.service)}
+                                      {request.reference ? ` · ${request.reference}` : ""} · {request.detail}
+                                    </p>
+                                  </div>
+                                  <span
+                                    className={`hidden shrink-0 rounded-full border px-2 py-0.5 text-[8px] font-pmedium uppercase tracking-[0.06em] sm:inline-flex ${tone}`}
+                                  >
+                                    {label}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        ) : (
+                          <EmptyState
+                            icon={TicketCheck}
+                            title="Nothing in the queue"
+                            description="Client requests for your services land here and can be tracked until completion."
+                            actionLabel="View all requests"
+                            onAction={() => navigate(leadsRoute)}
+                          />
+                        )}
                       </ActivityPanel>
                     </div>
                   </div>

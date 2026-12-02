@@ -14,6 +14,19 @@ export const trailFor = (pathname: string, hash = ""): BreadcrumbItem[] => {
     const service = pathname.split("/")[2] as PartnerService | undefined;
     if (service && PARTNER_SERVICES.includes(service)) {
       const copy = serviceDashboardCopy[service];
+      if (pathname.startsWith(`/services/${service}/leads`)) {
+        const caseRef = pathname.split("/")[4];
+        return caseRef
+          ? [
+              { label: SERVICE_LABELS[service], to: `/services/${service}` },
+              { label: copy.lead, to: `/services/${service}/leads` },
+              { label: caseRef },
+            ]
+          : [
+              { label: SERVICE_LABELS[service], to: `/services/${service}` },
+              { label: copy.lead },
+            ];
+      }
       const moduleLabels: Record<string, string> = {
         leads: copy.lead,
         requests: copy.request,

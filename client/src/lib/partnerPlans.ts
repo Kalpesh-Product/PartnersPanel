@@ -22,6 +22,8 @@ export interface UpgradePlanOption {
   badge?: string;
   headline?: string;
   monthlyPrice: number | null;
+  annualPrice?: number | null;
+  currency?: string;
   leadAllowance: number;
   tagline: string;
   features: string[];
@@ -53,8 +55,6 @@ export const UPGRADE_PLAN_OPTIONS: UpgradePlanOption[] = [
     ctaLabel: "Upgrade to Growth",
   },
 ];
-
-export const ANNUAL_SAVE_PERCENT = 16;
 
 /** Plans above the partner's current one — what the upgrade modal offers. */
 export const upgradeOptionsFor = (currentPlan: PartnerPlanKey) => {

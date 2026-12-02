@@ -61,7 +61,10 @@ export interface IPartner extends mongoose.Document {
   services: IPartnerServiceDetails[];
   isActive: boolean;
   plan: "free" | "starter" | "growth";
+  billingCycle: "monthly" | "annual";
   planRequest: IPlanRequest | null;
+  stripeCustomerId: string;
+  stripeSubscriptionId: string;
   rating: number | null;
   responseTimeMinutes: number | null;
   leadsClosed: number;
@@ -150,7 +153,10 @@ const partnerSchema = new Schema<IPartner>(
     services: { type: [partnerServiceDetailsSchema], default: [] },
     isActive: { type: Boolean, default: true },
     plan: { type: String, enum: ["free", "starter", "growth"], default: "free" },
+    billingCycle: { type: String, enum: ["monthly", "annual"], default: "monthly" },
     planRequest: { type: planRequestSchema, default: null },
+    stripeCustomerId: { type: String, trim: true, default: "" },
+    stripeSubscriptionId: { type: String, trim: true, default: "" },
     rating: { type: Number, min: 0, max: 5, default: null },
     responseTimeMinutes: { type: Number, min: 0, default: null },
     leadsClosed: { type: Number, default: 0 },

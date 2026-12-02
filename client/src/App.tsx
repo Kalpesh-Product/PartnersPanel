@@ -21,6 +21,8 @@ const ChangePassword = lazy(() => import("./pages/Profile/ChangePassword"));
 const CustomerSupportPage = lazy(() => import("./pages/CustomerSupportPage"));
 const CustomerSupportDashboard = lazy(() => import("./pages/CustomerSupportDashboard"));
 const ServiceDashboardPage = lazy(() => import("./pages/ServiceDashboardPage"));
+const LeadsPage = lazy(() => import("./pages/LeadsPage"));
+const VisaSupportCasePage = lazy(() => import("./pages/VisaSupportCasePage"));
 
 function App() {
   return (
@@ -45,6 +47,8 @@ function App() {
             <Route path="/customer-support/raised" element={<CustomerSupportPage modulePage="raised" />} />
             <Route path="/customer-support/resolved" element={<CustomerSupportPage modulePage="resolved" />} />
             <Route path="/services/:service" element={<ServiceDashboardPage />} />
+            <Route path="/services/:service/leads" element={<LeadsPage />} />
+            <Route path="/services/visaPartner/leads/:caseRef" element={<VisaSupportCasePage />} />
             <Route path="/profile" element={<ProfilePage />}>
               <Route index element={<Navigate to="my-profile" replace />} />
               <Route path="company-details" element={<CompanyDetails />} />

@@ -16,6 +16,7 @@ import SupportDataTable, { type SupportColumn } from "../components/support/Supp
 import DashboardModuleCard from "../components/DashboardModuleCard";
 import DonutChart from "../components/graphs/DonutChart";
 import GroupedBarGraph from "../components/graphs/GroupedBarGraph";
+import HeroBanner from "../components/dashboard/HeroBanner";
 import supportBannerImage from "../assets/module-banners/customer-support-banner.webp";
 
 type Ticket = { _id: string; ticketId: string; title: string; status: string; createdAt: string; resolvedAt?: string };
@@ -157,18 +158,13 @@ const CustomerSupportDashboard = () => {
   if (loading) return <CustomerSupportDashboardSkeleton />;
 
   return <div className="flex flex-col gap-4">
-          <div className="relative mb-6 overflow-hidden rounded-xl border border-blue-100 bg-white shadow-[0_12px_30px_rgba(37,99,235,0.1)]">
-            <div className="relative h-44 w-full sm:h-[12rem]">
-              <img src={supportBannerImage} alt="" aria-hidden="true" className="absolute inset-0 h-full w-full object-cover object-center" style={{ WebkitMaskImage: "linear-gradient(to right, transparent 0%, transparent 32%, black 62%, black 100%)", maskImage: "linear-gradient(to right, transparent 0%, transparent 32%, black 62%, black 100%)" }} />
-              <div aria-hidden="true" className="absolute inset-0 overflow-hidden bg-gradient-to-br from-[#2563EB]/45 via-[#3b82f6]/25 to-[#60a5fa]/15"><div className="absolute -right-10 -top-10 h-44 w-44 rounded-full bg-white/15 blur-3xl" /></div>
-              <div aria-hidden="true" className="absolute inset-y-0 left-0 w-full bg-white/90 sm:w-[66%]" style={{ WebkitMaskImage: "linear-gradient(to right, black 0%, black 76%, transparent 100%)", maskImage: "linear-gradient(to right, black 0%, black 76%, transparent 100%)" }} />
-              <div className="absolute inset-y-0 left-0 flex w-full flex-col justify-center gap-2.5 px-6 py-6 sm:w-[70%]">
-                <h1 className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-[22px] font-pbold uppercase leading-[0.95] tracking-tight sm:text-[28px]"><span className="text-primary">Customer Support</span><span className="text-accent">Dashboard</span></h1>
-                <p className="max-w-sm text-[11px] font-pmedium leading-5 text-slate-500">Live visibility into raised issues, active resolution work, rejections, and completed partner support.</p>
-                <div className="mt-1 flex flex-wrap gap-1.5">{["Raised", "Accepted", "In Progress", "Resolved"].map((tag) => <span key={tag} className="rounded-full border border-blue-100 bg-blue-50 px-2.5 py-1 text-[9px] font-pmedium uppercase tracking-[0.06em] text-blue-600">{tag}</span>)}</div>
-              </div>
-            </div>
-          </div>
+          <HeroBanner
+            image={supportBannerImage}
+            titlePrimary="Customer Support"
+            titleAccent="Dashboard"
+            description="Live visibility into raised issues, active resolution work, rejections, and completed partner support."
+            tags={["Raised", "Accepted", "In Progress", "Resolved"]}
+          />
 
           <div className="mb-6 grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-3">
             {stats.map(({ label, value, note, icon: Icon, accent, iconTone, labelTone, badge, badgeTone, progress, progressTone }) => (
