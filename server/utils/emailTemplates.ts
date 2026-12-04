@@ -109,6 +109,70 @@ export const buildPartnerInviteEmail = (params: {
   };
 };
 
+export const buildNewLeadEmail = (params: {
+  companyName: string;
+  caseRef: string;
+  visaType?: string;
+  destination?: string;
+  responseHours: number;
+  caseUrl: string;
+}) => ({
+  subject: `New Visa Support lead — ${params.caseRef}`,
+  html: shell(
+    "New Lead Assigned",
+    `A client selected ${params.companyName} for Visa Support.`,
+    `
+      <tr><td style="padding:28px 32px 0;font-size:14px;line-height:1.65;color:#344054;">
+        <p style="margin:0 0 18px;">Hi <b>${escapeHtml(params.companyName)}</b>,</p>
+        <p style="margin:0;">A new Visa Support lead has been assigned to you. Please accept or decline within <b>${params.responseHours} hours</b>, or the client will be able to choose another partner.</p>
+      </td></tr>
+      <tr><td style="padding:28px 32px 4px;">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="font-size:14px;color:#344054;">
+          ${detailRow("Case", params.caseRef, true)}
+          ${detailRow("Visa type", params.visaType)}
+          ${detailRow("Destination", params.destination)}
+        </table>
+      </td></tr>
+      <tr><td style="padding:28px 32px 4px;text-align:center;">
+        <a href="${params.caseUrl}" style="display:inline-block;background:#0BA9EF;color:#fff;padding:13px 32px;border-radius:8px;text-decoration:none;font-size:14px;font-weight:600;">Review Lead</a>
+      </td></tr>
+    `,
+  ),
+  text: `Hi ${params.companyName},\n\nA new Visa Support lead (${params.caseRef}) was assigned to you. Respond within ${params.responseHours} hours: ${params.caseUrl}`,
+});
+
+export const buildVisaApplicationUpdateEmail = (params: {
+  clientName: string;
+  caseRef: string;
+  applicationRef: string;
+  statusLabel: string;
+  message: string;
+  caseUrl: string;
+}) => ({
+  subject: `Update on your Visa Support application — ${params.caseRef}`,
+  html: shell(
+    "Application Update",
+    `Your Visa Support application has a new status: ${params.statusLabel}.`,
+    `
+      <tr><td style="padding:28px 32px 0;font-size:14px;line-height:1.65;color:#344054;">
+        <p style="margin:0 0 18px;">Hi <b>${escapeHtml(params.clientName || "there")}</b>,</p>
+        <p style="margin:0;">${escapeHtml(params.message)}</p>
+      </td></tr>
+      <tr><td style="padding:28px 32px 4px;">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="font-size:14px;color:#344054;">
+          ${detailRow("Case", params.caseRef, true)}
+          ${detailRow("Application", params.applicationRef)}
+          ${detailRow("Status", params.statusLabel)}
+        </table>
+      </td></tr>
+      <tr><td style="padding:28px 32px 4px;text-align:center;">
+        <a href="${params.caseUrl}" style="display:inline-block;background:#0BA9EF;color:#fff;padding:13px 32px;border-radius:8px;text-decoration:none;font-size:14px;font-weight:600;">View Your Case</a>
+      </td></tr>
+    `,
+  ),
+  text: `Hi ${params.clientName || "there"},\n\n${params.message}\n\nCase: ${params.caseRef} · Application: ${params.applicationRef} · Status: ${params.statusLabel}\n\nView your case: ${params.caseUrl}`,
+});
+
 export const buildOtpEmail = (params: { fullName: string; code: string; expiryMinutes: number }) => ({
   subject: "Verify Your WONO Partners Account",
   html: shell(

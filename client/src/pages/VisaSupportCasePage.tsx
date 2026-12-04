@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import {
-  ArrowLeft,
   Check,
   CheckCircle2,
   Circle,
@@ -60,7 +59,7 @@ const statusStep = (status: string) => {
   if (["quote_accepted", "payment_pending"].includes(status)) return 4;
   if (["quote_received", "negotiating", "quote_declined"].includes(status)) return 3;
   if (status === "accepted_awaiting_quote") return 2;
-  if (["awaiting_partner", "partner_declined"].includes(status)) return 1;
+  if (["awaiting_partner", "partner_declined", "quote_response_expired"].includes(status)) return 1;
   return 0;
 };
 
@@ -69,6 +68,13 @@ const formatDate = (value?: string | null) => {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "—";
   return new Intl.DateTimeFormat("en", { day: "2-digit", month: "short", year: "numeric" }).format(date);
+};
+
+const formatDateTime = (value?: string | null) => {
+  if (!value) return "—";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "—";
+  return new Intl.DateTimeFormat("en", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }).format(date);
 };
 
 const StatusChip = ({ status }: { status: string }) => (
@@ -133,6 +139,9 @@ const VisaSupportCasePage = () => {
   const [requestingDocuments, setRequestingDocuments] = useState(false);
   const [reviewNotes, setReviewNotes] = useState<Record<string, string>>({});
   const [reviewingId, setReviewingId] = useState("");
+  const [cancelling, setCancelling] = useState(false);
+  const [cancelReason, setCancelReason] = useState("");
+  const [submittingCancel, setSubmittingCancel] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -160,6 +169,13 @@ const VisaSupportCasePage = () => {
     [record?.timeline],
   );
 
+  const applyCaseResult = (next: VisaCase) => {
+    setRecord((current) => ({
+      ...next,
+      visaApplications: next.visaApplications ?? current?.visaApplications,
+    }));
+  };
+
   const toggleDocument = (name: string) => {
     setSelectedDocuments((current) => current.includes(name) ? current.filter((item) => item !== name) : [...current, name]);
   };
@@ -176,7 +192,7 @@ const VisaSupportCasePage = () => {
     setRequestingDocuments(true);
     try {
       const { data } = await api.post(`/partners/me/cases/${record.caseRef}/document-requests`, { documents });
-      setRecord(data.data);
+      applyCaseResult(data.data);
       setSelectedDocuments([]);
       setCustomDocument("");
       setInstructions("");
@@ -199,13 +215,33 @@ const VisaSupportCasePage = () => {
     setReviewingId(requestId);
     try {
       const { data } = await api.patch(`/partners/me/cases/${record.caseRef}/document-requests/${requestId}`, { action, reviewNote });
-      setRecord(data.data);
+      applyCaseResult(data.data);
       setReviewNotes((current) => ({ ...current, [requestId]: "" }));
       toast.success(action === "approve" ? "Document approved." : "Re-upload requested.");
     } catch (error) {
       toast.error(getErrorMessage(error, "Could not update this document."));
     } finally {
       setReviewingId("");
+    }
+  };
+
+  const cancelCase = async () => {
+    if (!record) return;
+    if (!cancelReason.trim()) {
+      toast.error("Add a reason before cancelling this case.");
+      return;
+    }
+    setSubmittingCancel(true);
+    try {
+      const { data } = await api.post(`/partners/me/cases/${record.caseRef}/cancel`, { reason: cancelReason.trim() });
+      applyCaseResult(data.data);
+      setCancelling(false);
+      setCancelReason("");
+      toast.success("Case cancelled.");
+    } catch (error) {
+      toast.error(getErrorMessage(error, "Could not cancel this case."));
+    } finally {
+      setSubmittingCancel(false);
     }
   };
 
@@ -216,25 +252,28 @@ const VisaSupportCasePage = () => {
     return <div className="rounded-xl border border-slate-200 bg-white p-8 text-center"><p className="text-sm text-slate-700">Visa Support case not found.</p><button type="button" onClick={() => navigate("/services/visaPartner/leads")} className="mt-4 rounded-lg bg-blue-600 px-4 py-2 text-[11px] text-white">Return to leads</button></div>;
   }
 
-  const nextAction = record.status === "accepted_awaiting_quote"
-    ? "Request any required documents and prepare the commercial quote."
+  const nextAction = record.status === "awaiting_partner"
+    ? `Accept or decline this lead${record.partnerResponseDueAt ? ` before ${formatDateTime(record.partnerResponseDueAt)}` : ""}.`
+    : record.status === "accepted_awaiting_quote"
+    ? `Request any required documents and prepare the commercial quote${record.quoteDueAt ? ` before ${formatDateTime(record.quoteDueAt)}` : ""}.`
     : record.status === "quote_received"
       ? "The quote is with the client. Track requested documents while you wait for their response."
       : record.status === "negotiating"
-        ? "Review the client response and submit a revised quote when ready."
-        : record.status === "payment_pending"
-          ? "The quote is approved. Wait for the client payment confirmation."
-          : record.status === "payment_confirmed"
-            ? "Payment is confirmed. Begin the Visa Support service and keep the case updated."
-            : "Review the current case stage and complete the outstanding action.";
+        ? `Review the client response and submit a revised quote${record.quoteDueAt ? ` before ${formatDateTime(record.quoteDueAt)}` : ""}.`
+        : record.status === "quote_response_expired"
+          ? "The quote submission window expired. The client may now choose another partner."
+          : record.status === "payment_pending"
+            ? "The quote is approved. Wait for the client payment confirmation."
+            : ["payment_confirmed", "in_progress"].includes(record.status)
+              ? "Payment is complete. Continue fulfilment from the separate Visa Applications workspace."
+              : "Review the current case stage and complete the outstanding action.";
 
   return (
     <div className="flex flex-col gap-4 font-pmedium">
       <header className="rounded-xl border border-slate-200 bg-white px-5 py-4 shadow-sm">
         <div className="flex flex-col gap-5 xl:flex-row xl:items-center xl:justify-between">
           <div className="min-w-0">
-            <button type="button" onClick={() => navigate("/services/visaPartner/leads")} className="inline-flex items-center gap-1.5 text-[10px] text-blue-600 hover:text-blue-700"><ArrowLeft size={14} /> Back to Visa Support Leads</button>
-            <div className="mt-3 flex flex-wrap items-center gap-2"><h1 className="text-[20px] uppercase tracking-tight text-[#1E3D73]">{record.caseRef}</h1><StatusChip status={record.status} /></div>
+            <div className="flex flex-wrap items-center gap-2"><h1 className="text-[20px] uppercase tracking-tight text-[#1E3D73]">{record.caseRef}</h1><StatusChip status={record.status} /></div>
             <p className="mt-1 text-[10px] text-slate-500">{record.clientSnapshot.fullName} · {record.requestDetails.visaType || "Visa Support"} · {[record.requestDetails.destinationCountry, record.requestDetails.destinationState].filter(Boolean).join(", ") || "Destination pending"}</p>
           </div>
 
@@ -311,13 +350,23 @@ const VisaSupportCasePage = () => {
             <PartnerQuoteComposer<VisaCase> caseRef={record.caseRef} onSubmitted={setRecord} />
           ) : null}
 
+          {["payment_confirmed", "in_progress"].includes(record.status) ? (
+            <Panel title="Payment Completed" subtitle="The commercial lead is complete. Visa processing now continues in the dedicated Applications workspace.">
+              <div className="flex flex-col gap-4 p-5 sm:flex-row sm:items-center sm:justify-between">
+                <div><p className="text-[11px] text-slate-800">This case is available under Visa Applications.</p><p className="mt-1 text-[9px] leading-4 text-slate-500">Start applicant forms, track embassy references, appointments and processing stages from there.</p></div>
+                <button type="button" onClick={() => navigate(`/services/visaPartner/applications/${record.caseRef}`)} className="inline-flex shrink-0 items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-2.5 text-[10px] text-white hover:bg-blue-700"><Plane size={14} /> Open Visa Applications</button>
+              </div>
+            </Panel>
+          ) : null}
+
           {latestQuote ? (
             <Panel title="Latest Quote" subtitle={`Version ${latestQuote.version} · ${latestQuote.status.replaceAll("_", " ")}`}>
               <div className="grid grid-cols-1 gap-4 p-5 text-[10px] sm:grid-cols-3">
-                <p><span className="text-slate-400">Client total</span><br /><span className="text-lg text-slate-900">{latestQuote.currency} {(latestQuote.totalAmount ?? latestQuote.amount).toLocaleString()}</span></p>
+                <p><span className="text-slate-400">You'll receive</span><br /><span className="text-lg text-emerald-700">{latestQuote.currency} {(latestQuote.partnerPayoutAmount ?? latestQuote.totalAmount ?? latestQuote.amount).toLocaleString()}</span></p>
                 <p><span className="text-slate-400">Expected timeline</span><br />{latestQuote.expectedTimeline}</p>
                 <p><span className="text-slate-400">Valid until</span><br />{formatDate(latestQuote.validUntil)}</p>
                 {latestQuote.serviceFee !== undefined ? <div className="grid gap-2 rounded-lg bg-slate-50 p-3 sm:col-span-3 sm:grid-cols-5"><p><span className="text-slate-400">Service fee</span><br />{latestQuote.currency} {latestQuote.serviceFee.toLocaleString()}</p><p><span className="text-slate-400">Government fee</span><br />{latestQuote.currency} {(latestQuote.governmentFee || 0).toLocaleString()}</p><p><span className="text-slate-400">Other charges</span><br />{latestQuote.currency} {(latestQuote.otherCharges || 0).toLocaleString()}</p><p><span className="text-slate-400">Discount</span><br />{latestQuote.currency} {(latestQuote.discount || 0).toLocaleString()}</p><p><span className="text-slate-400">Tax</span><br />{latestQuote.currency} {(latestQuote.taxAmount || 0).toLocaleString()} ({latestQuote.taxRate || 0}%)</p></div> : null}
+                {latestQuote.platformFeePercent ? <div className="sm:col-span-3 rounded-lg border border-emerald-100 bg-emerald-50 p-3"><p><span className="text-slate-500">+ WONO platform fee ({latestQuote.platformFeePercent}%, added for the client)</span><br />{latestQuote.currency} {(latestQuote.platformFeeAmount ?? 0).toFixed(2)}</p><p className="mt-1 text-blue-800"><span className="text-slate-500">Client pays</span><br /><span className="text-[13px]">{latestQuote.currency} {(latestQuote.clientTotalAmount ?? latestQuote.totalAmount ?? latestQuote.amount).toLocaleString()}</span></p></div> : null}
                 <div className="sm:col-span-3"><span className="text-slate-400">Included services</span><div className="mt-2 flex flex-wrap gap-2">{latestQuote.inclusions.map((item) => <span key={item} className="rounded-full bg-blue-50 px-2.5 py-1 text-[9px] text-blue-700">{item}</span>)}</div></div>
                 {latestQuote.exclusions?.length ? <div className="sm:col-span-3"><span className="text-slate-400">Exclusions</span><div className="mt-2 flex flex-wrap gap-2">{latestQuote.exclusions.map((item) => <span key={item} className="rounded-full bg-slate-100 px-2.5 py-1 text-[9px] text-slate-600">{item}</span>)}</div></div> : null}
                 {latestQuote.paymentTerms ? <p className="sm:col-span-3"><span className="text-slate-400">Payment terms</span><br />{latestQuote.paymentTerms}</p> : null}
@@ -347,7 +396,23 @@ const VisaSupportCasePage = () => {
               <div className="flex items-center justify-between gap-3"><span className="text-slate-400">Documents</span><span className="text-slate-700">{record.documentRequests?.length || 0} requested</span></div>
               <div className="flex items-center justify-between gap-3"><span className="text-slate-400">Quote versions</span><span className="text-slate-700">{record.quoteVersions?.length || 0}</span></div>
               <div className="flex items-center justify-between gap-3"><span className="text-slate-400">Created</span><span className="text-slate-700">{formatDate(record.createdAt)}</span></div>
+              {record.quoteDueAt && ["accepted_awaiting_quote", "negotiating"].includes(record.status) ? (
+                <div className="flex items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 p-2"><span className="text-amber-700">Quote due by</span><span className="text-amber-800">{formatDateTime(record.quoteDueAt)}</span></div>
+              ) : null}
               <div className="rounded-lg border border-emerald-100 bg-emerald-50 p-3 text-[9px] leading-4 text-emerald-700"><ShieldCheck size={14} className="mb-1" />Client contact details are protected. All communication and uploads should remain inside WONO.</div>
+              {["accepted_awaiting_quote", "quote_received", "negotiating", "quote_declined"].includes(record.status) ? (
+                cancelling ? (
+                  <div className="space-y-2 rounded-lg border border-rose-200 bg-rose-50 p-3">
+                    <textarea value={cancelReason} onChange={(event) => setCancelReason(event.target.value)} placeholder="Why are you cancelling this case?" className="min-h-16 w-full rounded-md border border-rose-200 bg-white p-2 text-[10px] normal-case tracking-normal text-slate-800 outline-none focus:border-rose-400" />
+                    <div className="flex justify-end gap-2">
+                      <button type="button" onClick={() => { setCancelling(false); setCancelReason(""); }} className="rounded-md border border-slate-200 bg-white px-3 py-1.5 text-[9px] text-slate-600">Back</button>
+                      <button type="button" disabled={submittingCancel} onClick={() => void cancelCase()} className="rounded-md bg-rose-600 px-3 py-1.5 text-[9px] text-white disabled:opacity-50">{submittingCancel ? "Cancelling..." : "Confirm Cancel"}</button>
+                    </div>
+                  </div>
+                ) : (
+                  <button type="button" onClick={() => setCancelling(true)} className="w-full rounded-lg border border-rose-200 bg-white px-3 py-2 text-[10px] text-rose-600 hover:bg-rose-50">Cancel This Case</button>
+                )
+              ) : null}
             </div>
           </Panel>
 

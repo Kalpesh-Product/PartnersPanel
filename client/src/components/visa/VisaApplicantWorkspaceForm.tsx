@@ -1,0 +1,379 @@
+import { useMemo, useState } from "react";
+import {
+  CalendarClock,
+  CheckCircle2,
+  ClipboardCheck,
+  FileText,
+  LockKeyhole,
+  MessageSquareText,
+  Plus,
+  Save,
+  Trash2,
+  UserRound,
+} from "lucide-react";
+import {
+  VISA_APPLICATION_STATUS_LABELS,
+  visaApplicationStatusTone,
+  type VisaApplication,
+  type VisaApplicationDocument,
+  type VisaApplicationStatus,
+  type VisaDocumentStatus,
+} from "../../types/visaCase";
+
+const DEFAULT_DOCUMENTS: VisaApplicationDocument[] = [
+  { key: "passport_bio_page", name: "Passport bio page", category: "Identity", required: true, status: "not_requested" },
+  { key: "photograph", name: "Visa photograph", category: "Identity", required: true, status: "not_requested" },
+  { key: "application_form", name: "Completed application form", category: "Application", required: true, status: "not_requested" },
+  { key: "travel_itinerary", name: "Travel itinerary", category: "Travel", required: true, status: "not_requested" },
+  { key: "accommodation", name: "Accommodation evidence", category: "Travel", required: true, status: "not_requested" },
+  { key: "financial_evidence", name: "Financial evidence", category: "Funds", required: true, status: "not_requested" },
+  { key: "employment_business", name: "Employment or business evidence", category: "Background", required: false, status: "not_requested" },
+  { key: "insurance", name: "Travel insurance", category: "Travel", required: false, status: "not_requested" },
+  { key: "invitation_sponsor", name: "Invitation or sponsor evidence", category: "Sponsor", required: false, status: "not_requested" },
+  { key: "residence_status", name: "Residence status evidence", category: "Identity", required: false, status: "not_requested" },
+  { key: "previous_visas", name: "Previous visas and travel history", category: "Travel history", required: false, status: "not_requested" },
+];
+
+const DOCUMENT_STATUS_LABELS: Record<VisaDocumentStatus, string> = {
+  not_requested: "Not requested",
+  requested: "Requested",
+  received: "Received",
+  under_review: "Under review",
+  accepted: "Accepted",
+  revision_required: "Revision required",
+  not_applicable: "Not applicable",
+};
+
+const tabs = [
+  { id: "identity", label: "Applicant & passport", icon: UserRound },
+  { id: "travel", label: "Trip & visa", icon: CalendarClock },
+  { id: "documents", label: "Documents", icon: FileText },
+  { id: "submission", label: "Submission", icon: ClipboardCheck },
+  { id: "updates", label: "Notes & update", icon: MessageSquareText },
+] as const;
+
+type TabId = (typeof tabs)[number]["id"];
+
+type Draft = {
+  status: VisaApplicationStatus;
+  note: string;
+  applicantSnapshot: {
+    fullName: string;
+    nationality: string;
+    dateOfBirth: string;
+    gender: string;
+    countryOfResidence: string;
+  };
+  passport: {
+    number: string;
+    issuingCountry: string;
+    placeOfIssue: string;
+    issueDate: string;
+    expiryDate: string;
+  };
+  travelPlan: {
+    purposeOfTravel: string;
+    intendedArrival: string;
+    intendedDeparture: string;
+    entriesRequested: "not_set" | "single" | "multiple" | "transit";
+    destinationAddress: string;
+    fundingSource: string;
+    sponsorName: string;
+  };
+  applicationMethod: "not_set" | "online" | "paper" | "visa_application_centre" | "embassy";
+  formStatus: "not_started" | "in_progress" | "completed";
+  externalReference: string;
+  embassyName: string;
+  appointmentLocation: string;
+  appointmentAt: string;
+  governmentFee: {
+    amount: string;
+    currency: string;
+    status: "not_recorded" | "pending" | "paid" | "waived";
+  };
+  biometrics: {
+    status: "not_confirmed" | "not_required" | "required" | "scheduled" | "completed";
+    appointmentAt: string;
+    location: string;
+  };
+  interview: {
+    status: "not_confirmed" | "not_required" | "required" | "scheduled" | "completed";
+    appointmentAt: string;
+    location: string;
+  };
+  passportReturnStatus: "not_applicable" | "with_applicant" | "submitted" | "ready_for_collection" | "dispatched" | "returned";
+  documentChecklist: VisaApplicationDocument[];
+  internalNotes: string;
+};
+
+const dateInput = (value?: string | null) => {
+  if (!value) return "";
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime()) ? "" : parsed.toISOString().slice(0, 10);
+};
+
+const dateTimeInput = (value?: string | null) => {
+  if (!value) return "";
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) return "";
+  const offset = parsed.getTimezoneOffset() * 60_000;
+  return new Date(parsed.getTime() - offset).toISOString().slice(0, 16);
+};
+
+const makeDraft = (application: VisaApplication): Draft => ({
+  status: application.status,
+  note: "",
+  applicantSnapshot: {
+    fullName: application.applicantSnapshot.fullName || "",
+    nationality: application.applicantSnapshot.nationality || "",
+    dateOfBirth: dateInput(application.applicantSnapshot.dateOfBirth),
+    gender: application.applicantSnapshot.gender || "",
+    countryOfResidence: application.applicantSnapshot.countryOfResidence || "",
+  },
+  passport: {
+    number: application.passport?.number || "",
+    issuingCountry: application.passport?.issuingCountry || "",
+    placeOfIssue: application.passport?.placeOfIssue || "",
+    issueDate: dateInput(application.passport?.issueDate),
+    expiryDate: dateInput(application.passport?.expiryDate),
+  },
+  travelPlan: {
+    purposeOfTravel: application.travelPlan?.purposeOfTravel || "",
+    intendedArrival: dateInput(application.travelPlan?.intendedArrival),
+    intendedDeparture: dateInput(application.travelPlan?.intendedDeparture),
+    entriesRequested: application.travelPlan?.entriesRequested || "not_set",
+    destinationAddress: application.travelPlan?.destinationAddress || "",
+    fundingSource: application.travelPlan?.fundingSource || "",
+    sponsorName: application.travelPlan?.sponsorName || "",
+  },
+  applicationMethod: application.applicationMethod || "not_set",
+  formStatus: application.formStatus || "not_started",
+  externalReference: application.externalReference || "",
+  embassyName: application.embassyName || "",
+  appointmentLocation: application.appointmentLocation || "",
+  appointmentAt: dateTimeInput(application.appointmentAt),
+  governmentFee: {
+    amount: String(application.governmentFee?.amount || ""),
+    currency: application.governmentFee?.currency || "USD",
+    status: application.governmentFee?.status || "not_recorded",
+  },
+  biometrics: {
+    status: application.biometrics?.status || "not_confirmed",
+    appointmentAt: dateTimeInput(application.biometrics?.appointmentAt),
+    location: application.biometrics?.location || "",
+  },
+  interview: {
+    status: application.interview?.status || "not_confirmed",
+    appointmentAt: dateTimeInput(application.interview?.appointmentAt),
+    location: application.interview?.location || "",
+  },
+  passportReturnStatus: application.passportReturnStatus || "not_applicable",
+  documentChecklist: (application.documentChecklist?.length ? application.documentChecklist : DEFAULT_DOCUMENTS).map((document) => ({ ...document })),
+  internalNotes: application.internalNotes || "",
+});
+
+const fieldClass = "mt-1.5 h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-[11px] text-slate-700 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100";
+const labelClass = "text-[9px] uppercase tracking-[0.08em] text-slate-500";
+
+type Props = {
+  application: VisaApplication;
+  nextStatuses: VisaApplicationStatus[];
+  saving: boolean;
+  onSave: (payload: Record<string, unknown>) => Promise<void>;
+};
+
+const VisaApplicantWorkspaceForm = ({ application, nextStatuses, saving, onSave }: Props) => {
+  const [activeTab, setActiveTab] = useState<TabId>("identity");
+  const [draft, setDraft] = useState(() => makeDraft(application));
+
+  const missingItems = useMemo(() => {
+    const missing = [
+      !draft.applicantSnapshot.fullName && "Applicant name",
+      !draft.applicantSnapshot.dateOfBirth && "Date of birth",
+      !draft.applicantSnapshot.nationality && "Nationality",
+      !draft.passport.number && "Passport number",
+      !draft.passport.issuingCountry && "Issuing country",
+      !draft.passport.expiryDate && "Passport expiry",
+      draft.formStatus !== "completed" && "Official application form",
+    ].filter(Boolean) as string[];
+    const missingDocuments = draft.documentChecklist
+      .filter((document) => document.required && !["accepted", "not_applicable"].includes(document.status))
+      .map((document) => document.name);
+    return [...missing, ...missingDocuments];
+  }, [draft]);
+
+  const readinessTotal = 7 + draft.documentChecklist.filter((document) => document.required).length;
+  const readinessComplete = Math.max(0, readinessTotal - missingItems.length);
+  const readiness = Math.round((readinessComplete / Math.max(1, readinessTotal)) * 100);
+
+  const updateDocument = (key: string, update: Partial<VisaApplicationDocument>) => {
+    setDraft((current) => ({
+      ...current,
+      documentChecklist: current.documentChecklist.map((document) => document.key === key ? { ...document, ...update } : document),
+    }));
+  };
+
+  const addDocument = () => {
+    const key = `custom_${Date.now()}`;
+    setDraft((current) => ({
+      ...current,
+      documentChecklist: [...current.documentChecklist, { key, name: "", category: "Other", required: false, status: "not_requested", note: "" }],
+    }));
+  };
+
+  const submit = async () => {
+    await onSave({
+      ...draft,
+      governmentFee: { ...draft.governmentFee, amount: Number(draft.governmentFee.amount) || 0 },
+    });
+  };
+
+  return (
+    <section className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+      <div className="border-b border-slate-100 px-5 py-4">
+        <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="truncate text-[14px] text-[#1E3D73]">{application.applicantSnapshot.fullName}</h2>
+              <span className="text-[10px] text-slate-400">{application.applicationRef}</span>
+              <span className={`inline-flex rounded-full border px-2.5 py-1 text-[9px] uppercase tracking-[0.06em] ${visaApplicationStatusTone(application.status)}`}>
+                {VISA_APPLICATION_STATUS_LABELS[application.status]}
+              </span>
+            </div>
+            <p className="mt-1 text-[10px] text-slate-500">
+              {application.visaType || "Visa Support"} · {application.destinationCountry || "Destination pending"}
+            </p>
+          </div>
+          <div className="w-full max-w-sm">
+            <div className="flex items-center justify-between text-[9px] text-slate-500">
+              <span>Submission readiness</span>
+              <span className="tabular-nums text-slate-700">{readiness}%</span>
+            </div>
+            <div className="mt-2 h-2 overflow-hidden rounded-full bg-slate-100">
+              <div className="h-full rounded-full bg-blue-600 transition-[width] duration-300" style={{ width: `${readiness}%` }} />
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div className="border-b border-slate-100 px-3 sm:px-5">
+        <div className="flex gap-1 overflow-x-auto py-2" role="tablist" aria-label="Visa application sections">
+          {tabs.map(({ id, label, icon: Icon }) => (
+            <button
+              key={id}
+              type="button"
+              role="tab"
+              aria-selected={activeTab === id}
+              onClick={() => setActiveTab(id)}
+              className={`inline-flex shrink-0 items-center gap-2 rounded-lg px-3 py-2 text-[10px] transition ${activeTab === id ? "bg-blue-50 text-blue-700" : "text-slate-500 hover:bg-slate-50 hover:text-slate-800"}`}
+            >
+              <Icon size={13} /> {label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="p-5">
+        {activeTab === "identity" ? (
+          <div>
+            <div className="mb-4"><h3 className="text-[12px] text-slate-800">Applicant identity</h3><p className="mt-1 text-[10px] text-slate-500">Enter names exactly as shown on the travel document.</p></div>
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
+              <label className={labelClass}>Full name *<input value={draft.applicantSnapshot.fullName} onChange={(event) => setDraft({ ...draft, applicantSnapshot: { ...draft.applicantSnapshot, fullName: event.target.value } })} className={fieldClass} /></label>
+              <label className={labelClass}>Date of birth *<input type="date" value={draft.applicantSnapshot.dateOfBirth} onChange={(event) => setDraft({ ...draft, applicantSnapshot: { ...draft.applicantSnapshot, dateOfBirth: event.target.value } })} className={fieldClass} /></label>
+              <label className={labelClass}>Nationality *<input value={draft.applicantSnapshot.nationality} onChange={(event) => setDraft({ ...draft, applicantSnapshot: { ...draft.applicantSnapshot, nationality: event.target.value } })} className={fieldClass} /></label>
+              <label className={labelClass}>Gender / sex on passport<input value={draft.applicantSnapshot.gender} onChange={(event) => setDraft({ ...draft, applicantSnapshot: { ...draft.applicantSnapshot, gender: event.target.value } })} className={fieldClass} /></label>
+              <label className={labelClass}>Country of residence<input value={draft.applicantSnapshot.countryOfResidence} onChange={(event) => setDraft({ ...draft, applicantSnapshot: { ...draft.applicantSnapshot, countryOfResidence: event.target.value } })} className={fieldClass} /></label>
+            </div>
+            <div className="my-5 border-t border-slate-100" />
+            <div className="mb-4"><h3 className="text-[12px] text-slate-800">Passport details</h3><p className="mt-1 text-[10px] text-slate-500">Confirm validity against the destination and visa category before submission.</p></div>
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
+              <label className={labelClass}>Passport number *<input value={draft.passport.number} onChange={(event) => setDraft({ ...draft, passport: { ...draft.passport, number: event.target.value } })} className={fieldClass} /></label>
+              <label className={labelClass}>Issuing country *<input value={draft.passport.issuingCountry} onChange={(event) => setDraft({ ...draft, passport: { ...draft.passport, issuingCountry: event.target.value } })} className={fieldClass} /></label>
+              <label className={labelClass}>Place of issue<input value={draft.passport.placeOfIssue} onChange={(event) => setDraft({ ...draft, passport: { ...draft.passport, placeOfIssue: event.target.value } })} className={fieldClass} /></label>
+              <label className={labelClass}>Issue date<input type="date" value={draft.passport.issueDate} onChange={(event) => setDraft({ ...draft, passport: { ...draft.passport, issueDate: event.target.value } })} className={fieldClass} /></label>
+              <label className={labelClass}>Expiry date *<input type="date" value={draft.passport.expiryDate} onChange={(event) => setDraft({ ...draft, passport: { ...draft.passport, expiryDate: event.target.value } })} className={fieldClass} /></label>
+            </div>
+          </div>
+        ) : null}
+
+        {activeTab === "travel" ? (
+          <div>
+            <div className="mb-4"><h3 className="text-[12px] text-slate-800">Trip and visa plan</h3><p className="mt-1 text-[10px] text-slate-500">Keep this aligned with the application form, itinerary, funding and sponsor evidence.</p></div>
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
+              <label className={labelClass}>Purpose of travel<textarea value={draft.travelPlan.purposeOfTravel} onChange={(event) => setDraft({ ...draft, travelPlan: { ...draft.travelPlan, purposeOfTravel: event.target.value } })} className={`${fieldClass} h-24 py-3 normal-case tracking-normal lg:col-span-1`} /></label>
+              <label className={labelClass}>Intended arrival<input type="date" value={draft.travelPlan.intendedArrival} onChange={(event) => setDraft({ ...draft, travelPlan: { ...draft.travelPlan, intendedArrival: event.target.value } })} className={fieldClass} /></label>
+              <label className={labelClass}>Intended departure<input type="date" value={draft.travelPlan.intendedDeparture} onChange={(event) => setDraft({ ...draft, travelPlan: { ...draft.travelPlan, intendedDeparture: event.target.value } })} className={fieldClass} /></label>
+              <label className={labelClass}>Entries requested<select value={draft.travelPlan.entriesRequested} onChange={(event) => setDraft({ ...draft, travelPlan: { ...draft.travelPlan, entriesRequested: event.target.value as Draft["travelPlan"]["entriesRequested"] } })} className={fieldClass}><option value="not_set">Not confirmed</option><option value="single">Single entry</option><option value="multiple">Multiple entry</option><option value="transit">Transit</option></select></label>
+              <label className={labelClass}>Funding source<input value={draft.travelPlan.fundingSource} onChange={(event) => setDraft({ ...draft, travelPlan: { ...draft.travelPlan, fundingSource: event.target.value } })} placeholder="Self, employer, sponsor..." className={fieldClass} /></label>
+              <label className={labelClass}>Sponsor name<input value={draft.travelPlan.sponsorName} onChange={(event) => setDraft({ ...draft, travelPlan: { ...draft.travelPlan, sponsorName: event.target.value } })} className={fieldClass} /></label>
+              <label className={`${labelClass} md:col-span-2 lg:col-span-3`}>Destination address<input value={draft.travelPlan.destinationAddress} onChange={(event) => setDraft({ ...draft, travelPlan: { ...draft.travelPlan, destinationAddress: event.target.value } })} className={fieldClass} /></label>
+            </div>
+          </div>
+        ) : null}
+
+        {activeTab === "documents" ? (
+          <div>
+            <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"><div><h3 className="text-[12px] text-slate-800">Document checklist</h3><p className="mt-1 max-w-2xl text-[10px] leading-4 text-slate-500">This is an operational starter checklist. Confirm the exact embassy, consulate or VAC requirements for this applicant and add any category-specific evidence.</p></div><button type="button" onClick={addDocument} className="inline-flex shrink-0 items-center justify-center gap-2 rounded-lg border border-blue-200 px-3 py-2 text-[10px] text-blue-700 hover:bg-blue-50"><Plus size={13} /> Add document</button></div>
+            <div className="overflow-x-auto rounded-xl border border-slate-200">
+              <table className="w-full min-w-[760px] text-left">
+                <thead className="bg-slate-50 text-[9px] uppercase tracking-[0.08em] text-slate-500"><tr><th className="px-4 py-3">Document</th><th className="px-4 py-3">Category</th><th className="px-4 py-3">Required</th><th className="px-4 py-3">Review status</th><th className="px-4 py-3">Instruction / note</th><th className="w-12 px-2 py-3"><span className="sr-only">Actions</span></th></tr></thead>
+                <tbody className="divide-y divide-slate-100">
+                  {draft.documentChecklist.map((document) => (
+                    <tr key={document.key} className="align-top text-[10px] text-slate-700">
+                      <td className="px-4 py-3"><input aria-label="Document name" value={document.name} onChange={(event) => updateDocument(document.key, { name: event.target.value })} className="h-9 min-w-44 w-full rounded-lg border border-slate-200 px-2.5 outline-none focus:border-blue-500" /></td>
+                      <td className="px-4 py-3"><input aria-label="Document category" value={document.category} onChange={(event) => updateDocument(document.key, { category: event.target.value })} className="h-9 w-full rounded-lg border border-slate-200 px-2.5 outline-none focus:border-blue-500" /></td>
+                      <td className="px-4 py-3"><label className="inline-flex items-center gap-2"><input type="checkbox" checked={document.required} onChange={(event) => updateDocument(document.key, { required: event.target.checked })} className="h-4 w-4 rounded border-slate-300 text-blue-600" /> <span>{document.required ? "Yes" : "No"}</span></label></td>
+                      <td className="px-4 py-3"><select aria-label={`Status for ${document.name || "document"}`} value={document.status} onChange={(event) => updateDocument(document.key, { status: event.target.value as VisaDocumentStatus })} className="h-9 w-full rounded-lg border border-slate-200 bg-white px-2.5 outline-none focus:border-blue-500">{Object.entries(DOCUMENT_STATUS_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></td>
+                      <td className="px-4 py-3"><input aria-label={`Note for ${document.name || "document"}`} value={document.note || ""} onChange={(event) => updateDocument(document.key, { note: event.target.value })} className="h-9 w-full min-w-48 rounded-lg border border-slate-200 px-2.5 outline-none focus:border-blue-500" /></td>
+                      <td className="px-2 py-3">{document.key.startsWith("custom_") ? <button type="button" aria-label={`Remove ${document.name || "document"}`} onClick={() => setDraft((current) => ({ ...current, documentChecklist: current.documentChecklist.filter((item) => item.key !== document.key) }))} className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-400 hover:bg-rose-50 hover:text-rose-600"><Trash2 size={14} /></button> : null}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        ) : null}
+
+        {activeTab === "submission" ? (
+          <div className="space-y-6">
+            <div><div className="mb-4"><h3 className="text-[12px] text-slate-800">Application and authority submission</h3><p className="mt-1 text-[10px] text-slate-500">Track the official form, fee, authority reference and any required in-person step.</p></div><div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
+              <label className={labelClass}>Application method<select value={draft.applicationMethod} onChange={(event) => setDraft({ ...draft, applicationMethod: event.target.value as Draft["applicationMethod"] })} className={fieldClass}><option value="not_set">Not confirmed</option><option value="online">Online</option><option value="paper">Paper</option><option value="visa_application_centre">Visa application centre</option><option value="embassy">Embassy / consulate</option></select></label>
+              <label className={labelClass}>Official form status *<select value={draft.formStatus} onChange={(event) => setDraft({ ...draft, formStatus: event.target.value as Draft["formStatus"] })} className={fieldClass}><option value="not_started">Not started</option><option value="in_progress">In progress</option><option value="completed">Completed</option></select></label>
+              <label className={labelClass}>Authority reference<input value={draft.externalReference} onChange={(event) => setDraft({ ...draft, externalReference: event.target.value })} className={fieldClass} /></label>
+              <label className={labelClass}>Embassy, consulate or VAC<input value={draft.embassyName} onChange={(event) => setDraft({ ...draft, embassyName: event.target.value })} className={fieldClass} /></label>
+              <label className={labelClass}>General appointment location<input value={draft.appointmentLocation} onChange={(event) => setDraft({ ...draft, appointmentLocation: event.target.value })} className={fieldClass} /></label>
+              <label className={labelClass}>General appointment date<input type="datetime-local" value={draft.appointmentAt} onChange={(event) => setDraft({ ...draft, appointmentAt: event.target.value })} className={fieldClass} /></label>
+            </div></div>
+            <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
+              <div className="rounded-xl border border-slate-200 p-4"><h4 className="text-[11px] text-slate-800">Government fee</h4><div className="mt-3 space-y-3"><label className={labelClass}>Status<select value={draft.governmentFee.status} onChange={(event) => setDraft({ ...draft, governmentFee: { ...draft.governmentFee, status: event.target.value as Draft["governmentFee"]["status"] } })} className={fieldClass}><option value="not_recorded">Not recorded</option><option value="pending">Pending</option><option value="paid">Paid</option><option value="waived">Waived / not required</option></select></label><div className="grid grid-cols-[1fr_90px] gap-2"><label className={labelClass}>Amount<input type="number" min="0" value={draft.governmentFee.amount} onChange={(event) => setDraft({ ...draft, governmentFee: { ...draft.governmentFee, amount: event.target.value } })} className={fieldClass} /></label><label className={labelClass}>Currency<input maxLength={3} value={draft.governmentFee.currency} onChange={(event) => setDraft({ ...draft, governmentFee: { ...draft.governmentFee, currency: event.target.value.toUpperCase() } })} className={fieldClass} /></label></div></div></div>
+              {(["biometrics", "interview"] as const).map((key) => <div key={key} className="rounded-xl border border-slate-200 p-4"><h4 className="text-[11px] capitalize text-slate-800">{key}</h4><div className="mt-3 space-y-3"><label className={labelClass}>Status<select value={draft[key].status} onChange={(event) => setDraft({ ...draft, [key]: { ...draft[key], status: event.target.value as Draft[typeof key]["status"] } })} className={fieldClass}><option value="not_confirmed">Not confirmed</option><option value="not_required">Not required</option><option value="required">Required</option><option value="scheduled">Scheduled</option><option value="completed">Completed</option></select></label><label className={labelClass}>Appointment<input type="datetime-local" value={draft[key].appointmentAt} onChange={(event) => setDraft({ ...draft, [key]: { ...draft[key], appointmentAt: event.target.value } })} className={fieldClass} /></label><label className={labelClass}>Location<input value={draft[key].location} onChange={(event) => setDraft({ ...draft, [key]: { ...draft[key], location: event.target.value } })} className={fieldClass} /></label></div></div>)}
+            </div>
+            <label className={`${labelClass} block max-w-md`}>Passport handling<select value={draft.passportReturnStatus} onChange={(event) => setDraft({ ...draft, passportReturnStatus: event.target.value as Draft["passportReturnStatus"] })} className={fieldClass}><option value="not_applicable">Not applicable / not confirmed</option><option value="with_applicant">With applicant</option><option value="submitted">Submitted to authority</option><option value="ready_for_collection">Ready for collection</option><option value="dispatched">Dispatched</option><option value="returned">Returned to applicant</option></select></label>
+          </div>
+        ) : null}
+
+        {activeTab === "updates" ? (
+          <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+            <div><div className="flex items-center gap-2"><MessageSquareText size={15} className="text-blue-600" /><h3 className="text-[12px] text-slate-800">Update for the client</h3></div><p className="mt-1 text-[10px] leading-4 text-slate-500">Only add a message when the client needs to know what changed or what action is next. Saving a draft without a message stays internal.</p><textarea value={draft.note} onChange={(event) => setDraft({ ...draft, note: event.target.value })} placeholder="Example: Your documents are approved. Please attend biometrics on the scheduled date." className="mt-3 min-h-32 w-full rounded-lg border border-slate-200 p-3 text-[11px] text-slate-700 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100" /></div>
+            <div><div className="flex items-center gap-2"><LockKeyhole size={15} className="text-slate-500" /><h3 className="text-[12px] text-slate-800">Internal case notes</h3></div><p className="mt-1 text-[10px] leading-4 text-slate-500">Visible only inside the partner workspace. Do not store passwords, payment card data, or unnecessary sensitive information.</p><textarea value={draft.internalNotes} onChange={(event) => setDraft({ ...draft, internalNotes: event.target.value })} placeholder="Record review findings, follow-up context or handling notes..." className="mt-3 min-h-32 w-full rounded-lg border border-slate-200 p-3 text-[11px] text-slate-700 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100" /></div>
+          </div>
+        ) : null}
+      </div>
+
+      <div className="border-t border-slate-100 bg-slate-50 px-5 py-4">
+        <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2"><CheckCircle2 size={14} className={missingItems.length ? "text-amber-500" : "text-emerald-600"} /><p className="text-[10px] text-slate-700">{missingItems.length ? `${missingItems.length} readiness item${missingItems.length === 1 ? "" : "s"} remaining` : "Ready for submission"}</p></div>
+            {missingItems.length ? <p className="mt-1 truncate text-[9px] text-slate-500" title={missingItems.join(", ")}>{missingItems.slice(0, 4).join(" · ")}{missingItems.length > 4 ? ` · +${missingItems.length - 4} more` : ""}</p> : null}
+          </div>
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
+            <label className={`${labelClass} min-w-56`}>Application stage<select value={draft.status} disabled={!nextStatuses.length} onChange={(event) => setDraft({ ...draft, status: event.target.value as VisaApplicationStatus })} className={fieldClass}><option value={application.status}>{VISA_APPLICATION_STATUS_LABELS[application.status]}</option>{nextStatuses.map((status) => <option key={status} value={status}>{VISA_APPLICATION_STATUS_LABELS[status]}</option>)}</select></label>
+            <button type="button" disabled={saving} onClick={() => void submit()} className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 text-[10px] text-white transition hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-300 disabled:cursor-not-allowed disabled:opacity-50"><Save size={14} /> {saving ? "Saving..." : "Save application"}</button>
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+};
+
+export default VisaApplicantWorkspaceForm;

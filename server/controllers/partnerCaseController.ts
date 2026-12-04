@@ -6,9 +6,18 @@ import PartnerServiceCase, {
   PARTNER_CASE_STATUSES,
   type PartnerCaseStatus,
 } from "../models/PartnerServiceCase.js";
+import VisaApplication, {
+  VISA_APPLICATION_STATUSES,
+  VISA_DOCUMENT_STATUSES,
+  type VisaDocumentStatus,
+  type VisaApplicationStatus,
+} from "../models/VisaApplication.js";
 import { getOrCreatePartnerPlanSettings } from "../models/PartnerPlanSettings.js";
 import { PARTNER_SERVICES, type PartnerService } from "../constants/partnerServices.js";
 import type { AuthedRequest } from "../middlewares/verifyJwt.js";
+import { syncCommissionForCase } from "../utils/commissionLedger.js";
+import { sendMail } from "../config/mailer.js";
+import { buildNewLeadEmail, buildVisaApplicationUpdateEmail } from "../utils/emailTemplates.js";
 
 const clean = (value: unknown, max = 500) => String(value ?? "").trim().slice(0, max);
 const routeParam = (value: string | string[] | undefined) => clean(Array.isArray(value) ? value[0] : value, 120);
@@ -26,6 +35,41 @@ const partnerResponseWindow = async () => {
   const fallback = Math.max(1, Number(process.env.PARTNER_RESPONSE_HOURS || 24) || 24);
   const hours = Number(settings.responseExpiryHours) || fallback;
   return { hours, dueAt: new Date(Date.now() + hours * 60 * 60 * 1000) };
+};
+
+const quoteResponseWindow = async () => {
+  const settings = await getOrCreatePartnerPlanSettings();
+  const hours = Math.max(1, Number(settings.quoteResponseExpiryHours) || 24);
+  return { hours, dueAt: new Date(Date.now() + hours * 60 * 60 * 1000) };
+};
+
+// A lead only counts against a partner's monthly allowance once the client
+// has actually paid for it — not at selection or acceptance, since a lead
+// that never converts shouldn't burn their quota. Computed on demand from
+// the timeline rather than a separate counter, so there's nothing to reset
+// each month and nothing that can drift out of sync with the real cases.
+const startOfCurrentMonth = () => {
+  const now = new Date();
+  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+};
+
+const leadsUsedThisMonth = (partnerId: mongoose.Types.ObjectId | string) =>
+  PartnerServiceCase.countDocuments({
+    selectedPartnerId: partnerId,
+    timeline: { $elemMatch: { event: "payment_confirmed", createdAt: { $gte: startOfCurrentMonth() } } },
+  });
+
+const partnerLeadAllowance = async (plan: string) => {
+  const settings = await getOrCreatePartnerPlanSettings();
+  const tier = settings.plans[plan as "free" | "starter" | "growth"];
+  return Number(tier?.leadAllowance) || 0;
+};
+
+const hasReachedLeadAllowance = async (partner: { _id: unknown; plan: string }) => {
+  const allowance = await partnerLeadAllowance(partner.plan);
+  if (allowance <= 0) return false; // 0 means no cap configured for this plan
+  const used = await leadsUsedThisMonth(partner._id as mongoose.Types.ObjectId);
+  return used >= allowance;
 };
 
 const caseRef = () => `VAS-${new Date().getUTCFullYear()}-${crypto.randomBytes(4).toString("hex").toUpperCase()}`;
@@ -47,6 +91,142 @@ const timeline = (
   metadata: Record<string, unknown> = {},
 ) => ({ event, actor, actorId, message, metadata, createdAt: new Date() });
 
+const applicationTimeline = (
+  event: string,
+  actor: "client" | "partner" | "master" | "system",
+  actorId: string,
+  message: string,
+  metadata: Record<string, unknown> = {},
+) => ({ event, actor, actorId, message, metadata, createdAt: new Date() });
+
+const VISA_APPLICATION_TRANSITIONS: Record<VisaApplicationStatus, VisaApplicationStatus[]> = {
+  intake_pending: ["documents_pending", "ready_to_submit", "withdrawn"],
+  documents_pending: ["documents_under_review", "ready_to_submit", "additional_documents_required", "withdrawn"],
+  documents_under_review: ["documents_pending", "ready_to_submit", "additional_documents_required", "withdrawn"],
+  ready_to_submit: ["appointment_scheduled", "submitted", "withdrawn"],
+  appointment_scheduled: ["ready_to_submit", "submitted", "withdrawn"],
+  submitted: ["under_review", "additional_documents_required", "approved", "rejected"],
+  under_review: ["additional_documents_required", "approved", "rejected"],
+  additional_documents_required: ["documents_pending", "documents_under_review", "submitted", "under_review"],
+  approved: ["completed"],
+  rejected: ["completed"],
+  withdrawn: [],
+  completed: [],
+};
+
+const isVisaApplicationStatus = (value: string): value is VisaApplicationStatus =>
+  VISA_APPLICATION_STATUSES.includes(value as VisaApplicationStatus);
+
+const applicationRef = (caseReference: string, applicantIndex: number) =>
+  `${caseReference}-A${String(applicantIndex).padStart(2, "0")}`;
+
+const applicationsForCase = (caseReference: string) =>
+  VisaApplication.find({ caseRef: caseReference.toUpperCase() }).sort({ applicantIndex: 1 }).lean();
+
+const DEFAULT_VISA_DOCUMENTS = [
+  { key: "passport_bio_page", name: "Passport bio page", category: "Identity", required: true },
+  { key: "photograph", name: "Visa photograph", category: "Identity", required: true },
+  { key: "application_form", name: "Completed application form", category: "Application", required: true },
+  { key: "travel_itinerary", name: "Travel itinerary", category: "Travel", required: true },
+  { key: "accommodation", name: "Accommodation evidence", category: "Travel", required: true },
+  { key: "financial_evidence", name: "Financial evidence", category: "Funds", required: true },
+  { key: "employment_business", name: "Employment or business evidence", category: "Background", required: false },
+  { key: "insurance", name: "Travel insurance", category: "Travel", required: false },
+  { key: "invitation_sponsor", name: "Invitation or sponsor evidence", category: "Sponsor", required: false },
+  { key: "residence_status", name: "Residence status evidence", category: "Identity", required: false },
+  { key: "previous_visas", name: "Previous visas and travel history", category: "Travel history", required: false },
+] as const;
+
+const ensureVisaApplicationsForCase = async (
+  record: any,
+  actor: "client" | "partner",
+  actorId: string,
+) => {
+  const applicantCount = Math.min(20, Math.max(1, Number(record.requestDetails.travellers) || 1));
+  const existingCount = await VisaApplication.countDocuments({ caseRef: record.caseRef });
+  const startedAt = new Date();
+  const operations = Array.from({ length: applicantCount }, (_, index) => {
+    const applicantIndex = index + 1;
+    const reference = applicationRef(record.caseRef, applicantIndex);
+    const applicantName = applicantIndex === 1 ? record.clientSnapshot.fullName : `Applicant ${applicantIndex}`;
+    return {
+      updateOne: {
+        filter: { caseRef: record.caseRef, applicantIndex },
+        update: {
+          $setOnInsert: {
+            applicationRef: reference,
+            caseId: record._id,
+            caseRef: record.caseRef,
+            partnerId: record.selectedPartnerId,
+            nomadUserId: record.nomadUserId,
+            applicantIndex,
+            applicantSnapshot: {
+              fullName: applicantName,
+              nationality: record.clientSnapshot.nationality || "",
+              countryOfResidence: record.requestDetails.originCountry || "",
+            },
+            travelPlan: { intendedArrival: record.requestDetails.travelDate || null },
+            visaType: record.requestDetails.visaType || "",
+            destinationCountry: record.requestDetails.destinationCountry || "",
+            destinationState: record.requestDetails.destinationState || "",
+            status: "intake_pending",
+            clientIntake: {
+              status: "draft",
+              informationConfirmed: false,
+              consentToProcess: false,
+              representationAuthorized: false,
+              submittedAt: null,
+            },
+            startedAt,
+            lastUpdate: "Client application details are awaiting completion.",
+            documentChecklist: DEFAULT_VISA_DOCUMENTS.map((document) => ({
+              ...document,
+              status: "not_requested",
+              note: "",
+              fileUrl: "",
+              fileName: "",
+              submittedAt: null,
+            })),
+            timeline: [applicationTimeline("application_started", actor, actorId, `${reference} created for ${applicantName}.`)],
+          },
+        },
+        upsert: true,
+      },
+    };
+  });
+
+  await VisaApplication.bulkWrite(operations);
+  record.status = "in_progress";
+  record.waitingOn = "client";
+  if (existingCount === 0) {
+    record.timeline.push(timeline(
+      "visa_applications_started",
+      actor,
+      actorId,
+      `${applicantCount} Visa application intake${applicantCount === 1 ? "" : "s"} opened for the client.`,
+      { applicantCount },
+    ));
+  }
+  await record.save();
+  const visaApplications = await VisaApplication.find({ caseRef: record.caseRef, partnerId: record.selectedPartnerId })
+    .sort({ applicantIndex: 1 })
+    .lean();
+  return { existingCount, visaApplications };
+};
+
+const optionalDate = (value: unknown, label: string) => {
+  if (value === null || value === undefined || value === "") return null;
+  const parsed = new Date(String(value));
+  if (Number.isNaN(parsed.getTime())) throw new Error(`Enter a valid ${label}.`);
+  return parsed;
+};
+
+const safeVisaApplicationForClient = (application: any) => {
+  const value = typeof application?.toObject === "function" ? application.toObject() : { ...application };
+  delete value.internalNotes;
+  return value;
+};
+
 const serviceDetailsFor = (partner: any, service: PartnerService) =>
   (partner.services || []).find((entry: any) => entry.service === service);
 
@@ -61,7 +241,7 @@ const coversDestination = (partner: any, service: PartnerService, country: strin
   );
 };
 
-const partnerCard = (partner: any, service: PartnerService) => {
+const partnerCard = (partner: any, service: PartnerService, assignment?: any) => {
   const details = serviceDetailsFor(partner, service);
   return {
     id: String(partner._id),
@@ -77,6 +257,8 @@ const partnerCard = (partner: any, service: PartnerService) => {
     rating: partner.rating,
     responseTimeMinutes: partner.responseTimeMinutes,
     leadsClosed: partner.leadsClosed || 0,
+    unavailable: assignment && ["declined", "expired"].includes(assignment.outcome) ? assignment.outcome : null,
+    unavailableReason: assignment?.reason || "",
   };
 };
 
@@ -128,6 +310,38 @@ const expireStaleAssignments = async (query: Record<string, unknown> = {}) => {
     partnerResponseDueAt: { $lte: new Date() },
   });
   await Promise.all(records.map((record) => expireCaseAssignment(record)));
+};
+
+const expireQuoteDeadline = async (record: any) => {
+  if (
+    !["accepted_awaiting_quote", "negotiating"].includes(record?.status) ||
+    !record.quoteDueAt ||
+    new Date(record.quoteDueAt).getTime() > Date.now()
+  ) return false;
+
+  record.status = "quote_response_expired";
+  record.waitingOn = "client";
+  record.quoteDueAt = null;
+  const assignment = record.partnerAssignments?.at(-1);
+  if (assignment?.outcome === "accepted") {
+    assignment.outcome = "expired";
+    assignment.decidedAt = new Date();
+    assignment.reason = "Partner did not send a quote in time.";
+  }
+  record.timeline.push(
+    timeline("quote_response_expired", "system", "", "Partner did not send a quote in time. The client can choose another partner."),
+  );
+  await record.save();
+  return true;
+};
+
+const expireStaleQuoteDeadlines = async (query: Record<string, unknown> = {}) => {
+  const records = await PartnerServiceCase.find({
+    ...query,
+    status: { $in: ["accepted_awaiting_quote", "negotiating"] },
+    quoteDueAt: { $lte: new Date() },
+  });
+  await Promise.all(records.map((record) => expireQuoteDeadline(record)));
 };
 
 export const createNomadsCase = async (req: Request, res: Response, next: NextFunction) => {
@@ -198,7 +412,11 @@ export const getNomadsCase = async (req: Request, res: Response, next: NextFunct
     const record = await findOwnedCase(routeParam(req.params.caseRef), nomadUserId);
     if (!record) return res.status(404).json({ message: "Partner case not found." });
     await expireCaseAssignment(record);
-    return res.status(200).json({ data: record.toObject() });
+    await expireQuoteDeadline(record);
+    const visaApplications = record.service === "visaPartner"
+      ? (await applicationsForCase(record.caseRef)).map(safeVisaApplicationForClient)
+      : [];
+    return res.status(200).json({ data: { ...record.toObject(), visaApplications } });
   } catch (error) {
     next(error);
   }
@@ -217,6 +435,7 @@ export const listNomadsCases = async (req: Request, res: Response, next: NextFun
     }
 
     await expireStaleAssignments(query);
+    await expireStaleQuoteDeadlines(query);
     const records = await PartnerServiceCase.find(query).sort({ updatedAt: -1 }).lean();
     return res.status(200).json({ data: records });
   } catch (error) {
@@ -230,32 +449,45 @@ export const listEligiblePartners = async (req: Request, res: Response, next: Ne
     const record = await findOwnedCase(routeParam(req.params.caseRef), nomadUserId);
     if (!record) return res.status(404).json({ message: "Partner case not found." });
     await expireCaseAssignment(record);
+    await expireQuoteDeadline(record);
 
-    const unavailablePartnerIds = new Set(
-      (record.partnerAssignments || [])
-        .filter((assignment) => ["declined", "expired"].includes(assignment.outcome))
-        .map((assignment) => String(assignment.partnerId)),
-    );
+    const assignmentByPartnerId = new Map<string, any>();
+    (record.partnerAssignments || []).forEach((assignment) => {
+      assignmentByPartnerId.set(String(assignment.partnerId), assignment);
+    });
 
     const partners = await Partner.find({
       isActive: true,
       services: { $elemMatch: { service: record.service } },
     })
-      .select("fullName currentCountry services rating responseTimeMinutes leadsClosed")
+      .select("fullName currentCountry services rating responseTimeMinutes leadsClosed plan")
       .sort({ rating: -1, responseTimeMinutes: 1, createdAt: 1 })
       .lean();
 
-    const eligible = partners
-      .filter((partner) => !unavailablePartnerIds.has(String(partner._id)))
-      .filter((partner) =>
-        coversDestination(
-          partner,
-          record.service,
-          record.requestDetails.destinationCountry,
-          record.requestDetails.destinationState,
-        ),
-      )
-      .map((partner) => partnerCard(partner, record.service));
+    const eligible = await Promise.all(
+      partners
+        .filter((partner) =>
+          coversDestination(
+            partner,
+            record.service,
+            record.requestDetails.destinationCountry,
+            record.requestDetails.destinationState,
+          ),
+        )
+        .map(async (partner) => {
+          const card = partnerCard(partner, record.service, assignmentByPartnerId.get(String(partner._id)));
+          if (!card.unavailable && (await hasReachedLeadAllowance(partner))) {
+            card.unavailable = "plan_limit";
+            card.unavailableReason = "This partner has reached their monthly lead limit.";
+          }
+          return card;
+        }),
+    );
+    eligible
+      // Choosable partners first (already sorted by rating/response time above);
+      // declined/expired ones sink to the bottom instead of outranking real
+      // options just because they happen to have a better rating.
+      .sort((a, b) => Number(Boolean(a.unavailable)) - Number(Boolean(b.unavailable)));
 
     return res.status(200).json({ data: eligible, case: record.toObject() });
   } catch (error) {
@@ -271,11 +503,19 @@ export const selectPartnerForNomadsCase = async (req: Request, res: Response, ne
     const record = await findOwnedCase(routeParam(req.params.caseRef), nomadUserId);
     if (!record) return res.status(404).json({ message: "Partner case not found." });
     await expireCaseAssignment(record);
+    await expireQuoteDeadline(record);
     if (record.selectedPartnerId?.toString() === partnerId && record.status === "awaiting_partner") {
       return res.status(200).json({ message: "Partner already selected.", data: record, idempotent: true });
     }
-    if (!["partner_selection", "partner_declined", "partner_response_expired"].includes(record.status)) {
+    if (!["partner_selection", "partner_declined", "partner_response_expired", "quote_response_expired"].includes(record.status)) {
       return res.status(409).json({ message: "The partner can no longer be changed for this case." });
+    }
+
+    const priorAssignment = (record.partnerAssignments || [])
+      .filter((assignment) => String(assignment.partnerId) === partnerId)
+      .at(-1);
+    if (priorAssignment && ["declined", "expired"].includes(priorAssignment.outcome)) {
+      return res.status(409).json({ message: "This partner already declined or missed the window on this case and cannot be chosen again." });
     }
 
     const partner = await Partner.findOne({ _id: partnerId, isActive: true });
@@ -286,6 +526,9 @@ export const selectPartnerForNomadsCase = async (req: Request, res: Response, ne
       record.requestDetails.destinationState,
     )) {
       return res.status(409).json({ message: "This partner is not available for the requested destination." });
+    }
+    if (await hasReachedLeadAllowance(partner)) {
+      return res.status(409).json({ message: "This partner has reached their monthly lead limit." });
     }
     const details = serviceDetailsFor(partner, record.service);
     const responseWindow = await partnerResponseWindow();
@@ -326,6 +569,17 @@ export const selectPartnerForNomadsCase = async (req: Request, res: Response, ne
       createdAt: new Date(),
     });
     await Promise.all([record.save(), partner.save()]);
+    if (partner.email) {
+      const email = buildNewLeadEmail({
+        companyName: record.partnerSnapshot.companyName,
+        caseRef: record.caseRef,
+        visaType: record.requestDetails.visaType,
+        destination: [record.requestDetails.destinationCountry, record.requestDetails.destinationState].filter(Boolean).join(", "),
+        responseHours: responseWindow.hours,
+        caseUrl: partnerCaseUrl(record.caseRef),
+      });
+      sendMail({ to: partner.email, ...email }).catch((error) => console.error("Failed to send new-lead email:", error));
+    }
     return res.status(200).json({ message: "Partner selected successfully.", data: record });
   } catch (error) {
     next(error);
@@ -359,6 +613,7 @@ export const decideNomadsCaseQuote = async (req: Request, res: Response, next: N
     record.status = accepted ? "quote_accepted" : "negotiating";
     record.waitingOn = accepted ? "payment" : "partner";
     if (accepted) record.acceptedQuoteVersionId = (quote as any)._id;
+    if (!accepted) record.quoteDueAt = (await quoteResponseWindow()).dueAt;
     record.timeline.push(
       timeline(
         accepted ? "quote_accepted" : "quote_revision_requested",
@@ -373,6 +628,119 @@ export const decideNomadsCaseQuote = async (req: Request, res: Response, next: N
       message: accepted ? "Quote accepted. Payment instructions will follow." : "Your revision request was sent to the partner.",
       data: record.toObject(),
     });
+  } catch (error) {
+    next(error);
+  }
+};
+
+const masterPanelBaseUrl = () =>
+  String(process.env.MASTER_PANEL_BASE_URL || "http://localhost:5007").replace(/\/+$/, "");
+const masterPanelServiceKey = () => String(process.env.PARTNERS_PANEL_SERVICE_API_KEY || "");
+
+const nomadsCaseUrl = (caseRef: string) =>
+  `${String(process.env.NOMADS_CLIENT_URL || "https://www.wono.co").replace(/\/+$/, "")}/visa-support/case/${caseRef}`;
+
+const partnerCaseUrl = (caseRef: string) =>
+  `${String(process.env.PARTNERS_PANEL_CLIENT_URL || process.env.CORS_ORIGIN || "http://localhost:5173").split(",")[0].trim().replace(/\/+$/, "")}/services/visaPartner/leads/${caseRef}`;
+
+export const createNomadsCasePaymentLink = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const nomadUserId = clean(req.body?.nomadUserId, 120);
+    const record = await findOwnedCase(routeParam(req.params.caseRef), nomadUserId);
+    if (!record) return res.status(404).json({ message: "Partner case not found." });
+    if (!["quote_accepted", "payment_pending"].includes(record.status)) {
+      return res.status(409).json({ message: "Payment can only be started after the quote is accepted." });
+    }
+    const quote = record.quoteVersions.find((item) => String((item as any)._id) === String(record.acceptedQuoteVersionId));
+    if (!quote) return res.status(409).json({ message: "No accepted quote is available for payment." });
+
+    const serviceKey = masterPanelServiceKey();
+    if (!serviceKey) return res.status(503).json({ message: "Payment collection is not configured." });
+
+    const masterResponse = await fetch(`${masterPanelBaseUrl()}/api/internal/visa-quote-payments/${record.caseRef}/create-link`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-partnerspanel-service-key": serviceKey },
+      body: JSON.stringify({
+        nomadUserId,
+        clientName: record.clientSnapshot.fullName,
+        clientEmail: record.clientSnapshot.email,
+        partnerCompanyName: record.partnerSnapshot?.companyName || "",
+        partnerEmail: record.partnerSnapshot?.email || "",
+        quoteVersion: quote.version,
+        amount: quote.clientTotalAmount || quote.totalAmount || quote.amount,
+        currency: quote.currency,
+        platformFeePercent: quote.platformFeePercent || 0,
+        partnerPayoutAmount: quote.partnerPayoutAmount || quote.totalAmount || quote.amount,
+      }),
+    });
+    const masterPayload = (await masterResponse.json().catch(() => ({}))) as { message?: string; paymentLinkUrl?: string };
+    if (!masterResponse.ok || !masterPayload.paymentLinkUrl) {
+      return res.status(masterResponse.ok ? 502 : masterResponse.status).json({
+        message: masterPayload.message || "Could not create a payment link.",
+      });
+    }
+
+    record.status = "payment_pending";
+    record.waitingOn = "payment";
+    record.timeline.push(
+      timeline("payment_link_created", "client", nomadUserId, "Payment link created for the accepted quote.", {
+        version: quote.version,
+        amount: quote.clientTotalAmount || quote.totalAmount || quote.amount,
+        currency: quote.currency,
+      }),
+    );
+    await record.save();
+    return res.status(200).json({ message: "Payment link created.", paymentLinkUrl: masterPayload.paymentLinkUrl, data: record.toObject() });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const confirmNomadsCasePayment = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const amount = Number(req.body?.amount) || 0;
+    const currency = clean(req.body?.currency, 3).toUpperCase();
+    const stripePaymentLinkId = clean(req.body?.stripePaymentLinkId, 200);
+
+    const record = await PartnerServiceCase.findOne({ caseRef: routeParam(req.params.caseRef).toUpperCase() });
+    if (!record) return res.status(404).json({ message: "Partner case not found." });
+    if (record.status === "payment_confirmed") {
+      await syncCommissionForCase(record);
+      return res.status(200).json({ message: "Payment already confirmed.", data: record.toObject(), idempotent: true });
+    }
+    if (!["quote_accepted", "payment_pending"].includes(record.status)) {
+      return res.status(409).json({ message: "This case is not awaiting payment." });
+    }
+
+    record.status = "payment_confirmed";
+    record.waitingOn = "partner";
+    record.timeline.push(
+      timeline("payment_confirmed", "system", "", `Payment of ${currency} ${amount.toLocaleString()} confirmed.`, {
+        stripePaymentLinkId,
+        amount,
+        currency,
+      }),
+    );
+
+    if (record.selectedPartnerId) {
+      const partner = await Partner.findById(record.selectedPartnerId);
+      if (partner) {
+        partner.notifications.push({
+          title: "Payment received",
+          description: `${record.clientSnapshot.fullName} paid the quote for case ${record.caseRef}. You can begin processing their Visa Support application.`,
+          category: "visa-lead",
+          isActionRequired: true,
+          readAt: null,
+          targetUrl: `/services/visaPartner/applications/${record.caseRef}`,
+          createdAt: new Date(),
+        });
+        await partner.save();
+      }
+    }
+
+    await record.save();
+    await syncCommissionForCase(record);
+    return res.status(200).json({ message: "Payment confirmed.", data: record.toObject() });
   } catch (error) {
     next(error);
   }
@@ -420,6 +788,7 @@ export const listMyCases = async (req: AuthedRequest, res: Response, next: NextF
   try {
     const query: Record<string, unknown> = { selectedPartnerId: req.partnerId };
     await expireStaleAssignments(query);
+    await expireStaleQuoteDeadlines(query);
     const service = clean(req.query.service, 60);
     const status = clean(req.query.status, 60);
     if (service && isService(service)) query.service = service;
@@ -442,7 +811,11 @@ export const getMyCase = async (req: AuthedRequest, res: Response, next: NextFun
     });
     if (!record) return res.status(404).json({ message: "Partner case not found." });
     await expireCaseAssignment(record);
-    return res.status(200).json({ data: partnerSafeCase(record) });
+    await expireQuoteDeadline(record);
+    const visaApplications = record.service === "visaPartner"
+      ? await VisaApplication.find({ caseRef: record.caseRef, partnerId: req.partnerId }).sort({ applicantIndex: 1 }).lean()
+      : [];
+    return res.status(200).json({ data: { ...partnerSafeCase(record), visaApplications } });
   } catch (error) {
     next(error);
   }
@@ -473,6 +846,7 @@ export const decideMyCase = async (req: AuthedRequest, res: Response, next: Next
     record.status = accepted ? "accepted_awaiting_quote" : "partner_declined";
     record.waitingOn = accepted ? "partner" : "client";
     record.partnerResponseDueAt = null;
+    if (accepted) record.quoteDueAt = (await quoteResponseWindow()).dueAt;
     const assignment = record.partnerAssignments.at(-1);
     if (assignment?.outcome === "pending") {
       assignment.outcome = accepted ? "accepted" : "declined";
@@ -492,6 +866,508 @@ export const decideMyCase = async (req: AuthedRequest, res: Response, next: Next
       message: accepted ? "Lead accepted." : "Lead declined.",
       data: partnerSafeCase(record),
     });
+  } catch (error) {
+    next(error);
+  }
+};
+
+const CANCELLABLE_BY_PARTNER: PartnerCaseStatus[] = ["accepted_awaiting_quote", "quote_received", "negotiating", "quote_declined"];
+
+export const cancelMyCase = async (req: AuthedRequest, res: Response, next: NextFunction) => {
+  try {
+    const reason = clean(req.body?.reason, 800);
+    if (!reason) return res.status(400).json({ message: "Add a reason before cancelling this case." });
+
+    const record = await PartnerServiceCase.findOne({
+      caseRef: routeParam(req.params.caseRef).toUpperCase(),
+      selectedPartnerId: req.partnerId,
+    });
+    if (!record) return res.status(404).json({ message: "Partner case not found." });
+    if (!CANCELLABLE_BY_PARTNER.includes(record.status)) {
+      return res.status(409).json({ message: "This case can no longer be cancelled from here." });
+    }
+
+    record.status = "cancelled";
+    record.waitingOn = "closed";
+    record.timeline.push(
+      timeline("case_cancelled", "partner", String(req.partnerId || ""), `Partner cancelled the case: ${reason}`, { reason }),
+    );
+    await record.save();
+    return res.status(200).json({ message: "Case cancelled.", data: partnerSafeCase(record) });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const startNomadsVisaApplications = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const nomadUserId = clean(req.body?.nomadUserId, 120);
+    if (!nomadUserId) return res.status(400).json({ message: "Nomads user is required." });
+    const record = await findOwnedCase(routeParam(req.params.caseRef), nomadUserId);
+    if (!record) return res.status(404).json({ message: "Partner case not found." });
+    if (record.service !== "visaPartner") return res.status(409).json({ message: "This is not a Visa Support case." });
+    if (!record.selectedPartnerId) return res.status(409).json({ message: "Choose a partner before starting the application." });
+    if (!["payment_confirmed", "in_progress"].includes(record.status)) {
+      return res.status(409).json({ message: "Application details open after payment is confirmed." });
+    }
+
+    const { existingCount, visaApplications } = await ensureVisaApplicationsForCase(record, "client", nomadUserId);
+    return res.status(existingCount ? 200 : 201).json({
+      message: existingCount ? "Visa application details are already available." : "Visa application details are ready.",
+      data: { ...record.toObject(), visaApplications: visaApplications.map(safeVisaApplicationForClient) },
+      idempotent: existingCount > 0,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const updateNomadsVisaApplicationIntake = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const nomadUserId = clean(req.body?.nomadUserId, 120);
+    const reference = routeParam(req.params.applicationRef).toUpperCase();
+    const application = await VisaApplication.findOne({ applicationRef: reference, nomadUserId });
+    if (!application) return res.status(404).json({ message: "Visa application not found." });
+    if (["submitted", "under_review", "approved", "rejected", "withdrawn", "completed"].includes(application.status)) {
+      return res.status(409).json({ message: "This application has already been submitted to the authority and can no longer be edited here." });
+    }
+
+    const applicant = req.body?.applicantSnapshot || {};
+    const passport = req.body?.passport || {};
+    const travelPlan = req.body?.travelPlan || {};
+    const consent = req.body?.clientIntake || {};
+
+    application.set("applicantSnapshot.fullName", clean(applicant.fullName ?? application.applicantSnapshot.fullName, 200));
+    application.set("applicantSnapshot.nationality", clean(applicant.nationality ?? application.applicantSnapshot.nationality, 120));
+    application.set("applicantSnapshot.gender", clean(applicant.gender ?? application.applicantSnapshot.gender, 80));
+    application.set("applicantSnapshot.countryOfResidence", clean(applicant.countryOfResidence ?? application.applicantSnapshot.countryOfResidence, 120));
+    if (Object.hasOwn(applicant, "dateOfBirth")) application.set("applicantSnapshot.dateOfBirth", optionalDate(applicant.dateOfBirth, "date of birth"));
+
+    application.set("passport.number", clean(passport.number ?? application.passport?.number, 80));
+    application.set("passport.issuingCountry", clean(passport.issuingCountry ?? application.passport?.issuingCountry, 120));
+    application.set("passport.placeOfIssue", clean(passport.placeOfIssue ?? application.passport?.placeOfIssue, 160));
+    if (Object.hasOwn(passport, "issueDate")) application.set("passport.issueDate", optionalDate(passport.issueDate, "passport issue date"));
+    if (Object.hasOwn(passport, "expiryDate")) application.set("passport.expiryDate", optionalDate(passport.expiryDate, "passport expiry date"));
+
+    application.set("travelPlan.purposeOfTravel", clean(travelPlan.purposeOfTravel ?? application.travelPlan?.purposeOfTravel, 300));
+    application.set("travelPlan.destinationAddress", clean(travelPlan.destinationAddress ?? application.travelPlan?.destinationAddress, 500));
+    application.set("travelPlan.fundingSource", clean(travelPlan.fundingSource ?? application.travelPlan?.fundingSource, 200));
+    application.set("travelPlan.sponsorName", clean(travelPlan.sponsorName ?? application.travelPlan?.sponsorName, 200));
+    if (Object.hasOwn(travelPlan, "intendedArrival")) application.set("travelPlan.intendedArrival", optionalDate(travelPlan.intendedArrival, "intended arrival date"));
+    if (Object.hasOwn(travelPlan, "intendedDeparture")) application.set("travelPlan.intendedDeparture", optionalDate(travelPlan.intendedDeparture, "intended departure date"));
+    if (Object.hasOwn(travelPlan, "entriesRequested")) {
+      const entriesRequested = clean(travelPlan.entriesRequested, 30);
+      if (!["not_set", "single", "multiple", "transit"].includes(entriesRequested)) return res.status(400).json({ message: "Choose a valid entry type." });
+      application.set("travelPlan.entriesRequested", entriesRequested);
+    }
+
+    const birthDate = application.applicantSnapshot?.dateOfBirth;
+    if (birthDate && birthDate.getTime() > Date.now()) return res.status(400).json({ message: "Date of birth cannot be in the future." });
+    if (application.passport?.issueDate && application.passport?.expiryDate && application.passport.expiryDate <= application.passport.issueDate) {
+      return res.status(400).json({ message: "Passport expiry date must be after its issue date." });
+    }
+    if (application.travelPlan?.intendedArrival && application.travelPlan?.intendedDeparture && application.travelPlan.intendedDeparture < application.travelPlan.intendedArrival) {
+      return res.status(400).json({ message: "Intended departure must be after intended arrival." });
+    }
+
+    application.set("clientIntake.informationConfirmed", Boolean(consent.informationConfirmed));
+    application.set("clientIntake.consentToProcess", Boolean(consent.consentToProcess));
+    application.set("clientIntake.representationAuthorized", Boolean(consent.representationAuthorized));
+    if (application.clientIntake?.status === "changes_requested") application.set("clientIntake.status", "draft");
+    application.lastUpdate = "Client saved the application details as a draft.";
+    application.timeline.push(applicationTimeline("client_intake_saved", "client", nomadUserId, "Client saved application details."));
+    await application.save();
+
+    const record = await findOwnedCase(application.caseRef, nomadUserId);
+    if (!record) return res.status(404).json({ message: "Partner case not found." });
+    const visaApplications = (await applicationsForCase(record.caseRef)).map(safeVisaApplicationForClient);
+    return res.status(200).json({ message: "Application draft saved.", data: { ...record.toObject(), visaApplications } });
+  } catch (error) {
+    if (error instanceof Error && /^Enter/.test(error.message)) return res.status(400).json({ message: error.message });
+    next(error);
+  }
+};
+
+export const submitNomadsVisaApplicationIntake = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const nomadUserId = clean(req.body?.nomadUserId, 120);
+    const reference = routeParam(req.params.applicationRef).toUpperCase();
+    const application = await VisaApplication.findOne({ applicationRef: reference, nomadUserId });
+    if (!application) return res.status(404).json({ message: "Visa application not found." });
+    if (!["intake_pending", "documents_pending", "documents_under_review", "additional_documents_required"].includes(application.status)) {
+      return res.status(409).json({ message: "This application intake can no longer be submitted." });
+    }
+
+    const missing = [
+      !application.applicantSnapshot?.fullName && "full name",
+      !application.applicantSnapshot?.dateOfBirth && "date of birth",
+      !application.applicantSnapshot?.nationality && "nationality",
+      !application.applicantSnapshot?.countryOfResidence && "country of residence",
+      !application.passport?.number && "passport number",
+      !application.passport?.issuingCountry && "passport issuing country",
+      !application.passport?.issueDate && "passport issue date",
+      !application.passport?.expiryDate && "passport expiry date",
+      !application.travelPlan?.purposeOfTravel && "purpose of travel",
+      !application.travelPlan?.intendedArrival && "intended arrival",
+      !application.travelPlan?.intendedDeparture && "intended departure",
+      !application.travelPlan?.fundingSource && "funding source",
+    ].filter(Boolean);
+    if (missing.length) return res.status(409).json({ message: `Complete these details first: ${missing.join(", ")}.` });
+    if (!application.clientIntake?.informationConfirmed || !application.clientIntake?.consentToProcess) {
+      return res.status(409).json({ message: "Confirm the information and consent to secure document processing before submitting." });
+    }
+
+    const submittedAt = new Date();
+    application.set("clientIntake.status", "submitted");
+    application.set("clientIntake.submittedAt", submittedAt);
+    application.status = "documents_pending";
+    application.lastUpdate = "Application details submitted. The partner will confirm the final document requirements.";
+    application.timeline.push(applicationTimeline("client_intake_submitted", "client", nomadUserId, application.lastUpdate));
+
+    const record = await findOwnedCase(application.caseRef, nomadUserId);
+    if (!record) return res.status(404).json({ message: "Partner case not found." });
+    record.status = "in_progress";
+    record.waitingOn = "partner";
+    record.timeline.push(timeline("visa_application_intake_submitted", "client", nomadUserId, `${application.applicationRef}: client intake submitted for review.`, { applicationRef: application.applicationRef }));
+    await Promise.all([application.save(), record.save()]);
+    const visaApplications = (await applicationsForCase(record.caseRef)).map(safeVisaApplicationForClient);
+    return res.status(200).json({ message: "Application sent to your Visa Support partner.", data: { ...record.toObject(), visaApplications } });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const startMyVisaApplications = async (req: AuthedRequest, res: Response, next: NextFunction) => {
+  try {
+    const record = await PartnerServiceCase.findOne({
+      caseRef: routeParam(req.params.caseRef).toUpperCase(),
+      selectedPartnerId: req.partnerId,
+    });
+    if (!record) return res.status(404).json({ message: "Partner case not found." });
+    if (record.service !== "visaPartner") {
+      return res.status(409).json({ message: "Visa applications can only be created for Visa Support cases." });
+    }
+    if (!["payment_confirmed", "in_progress"].includes(record.status)) {
+      return res.status(409).json({ message: "Applications can only start after payment is confirmed." });
+    }
+    if (!record.selectedPartnerId) {
+      return res.status(409).json({ message: "This case does not have an assigned partner." });
+    }
+
+    const { existingCount, visaApplications } = await ensureVisaApplicationsForCase(
+      record,
+      "partner",
+      String(req.partnerId || ""),
+    );
+    return res.status(existingCount ? 200 : 201).json({
+      message: existingCount ? "Visa applications are already active." : "Visa applications started.",
+      data: { ...partnerSafeCase(record), visaApplications },
+      idempotent: existingCount > 0,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const updateMyVisaApplication = async (req: AuthedRequest, res: Response, next: NextFunction) => {
+  try {
+    const reference = routeParam(req.params.applicationRef).toUpperCase();
+    const nextStatus = clean(req.body?.status, 80).toLowerCase();
+    const note = clean(req.body?.note, 1000);
+    if (!isVisaApplicationStatus(nextStatus)) {
+      return res.status(400).json({ message: "Choose a valid Visa application status." });
+    }
+
+    const application = await VisaApplication.findOne({ applicationRef: reference, partnerId: req.partnerId });
+    if (!application) return res.status(404).json({ message: "Visa application not found." });
+    if (application.status !== nextStatus && !VISA_APPLICATION_TRANSITIONS[application.status].includes(nextStatus)) {
+      return res.status(409).json({
+        message: `Application cannot move from ${application.status.replaceAll("_", " ")} to ${nextStatus.replaceAll("_", " ")}.`,
+      });
+    }
+
+    const previousStatus = application.status;
+    const applicant = req.body?.applicantSnapshot || {};
+    const passport = req.body?.passport || {};
+    const travelPlan = req.body?.travelPlan || {};
+    const governmentFee = req.body?.governmentFee || {};
+    const biometrics = req.body?.biometrics || {};
+    const interview = req.body?.interview || {};
+
+    if (Object.hasOwn(applicant, "fullName")) application.set("applicantSnapshot.fullName", clean(applicant.fullName, 200));
+    if (Object.hasOwn(applicant, "nationality")) application.set("applicantSnapshot.nationality", clean(applicant.nationality, 120));
+    if (Object.hasOwn(applicant, "gender")) application.set("applicantSnapshot.gender", clean(applicant.gender, 80));
+    if (Object.hasOwn(applicant, "countryOfResidence")) application.set("applicantSnapshot.countryOfResidence", clean(applicant.countryOfResidence, 120));
+    if (Object.hasOwn(applicant, "dateOfBirth")) application.set("applicantSnapshot.dateOfBirth", optionalDate(applicant.dateOfBirth, "date of birth"));
+
+    if (Object.hasOwn(passport, "number")) application.set("passport.number", clean(passport.number, 80));
+    if (Object.hasOwn(passport, "issuingCountry")) application.set("passport.issuingCountry", clean(passport.issuingCountry, 120));
+    if (Object.hasOwn(passport, "placeOfIssue")) application.set("passport.placeOfIssue", clean(passport.placeOfIssue, 160));
+    if (Object.hasOwn(passport, "issueDate")) application.set("passport.issueDate", optionalDate(passport.issueDate, "passport issue date"));
+    if (Object.hasOwn(passport, "expiryDate")) application.set("passport.expiryDate", optionalDate(passport.expiryDate, "passport expiry date"));
+
+    if (Object.hasOwn(travelPlan, "purposeOfTravel")) application.set("travelPlan.purposeOfTravel", clean(travelPlan.purposeOfTravel, 300));
+    if (Object.hasOwn(travelPlan, "destinationAddress")) application.set("travelPlan.destinationAddress", clean(travelPlan.destinationAddress, 500));
+    if (Object.hasOwn(travelPlan, "fundingSource")) application.set("travelPlan.fundingSource", clean(travelPlan.fundingSource, 200));
+    if (Object.hasOwn(travelPlan, "sponsorName")) application.set("travelPlan.sponsorName", clean(travelPlan.sponsorName, 200));
+    if (Object.hasOwn(travelPlan, "intendedArrival")) application.set("travelPlan.intendedArrival", optionalDate(travelPlan.intendedArrival, "intended arrival date"));
+    if (Object.hasOwn(travelPlan, "intendedDeparture")) application.set("travelPlan.intendedDeparture", optionalDate(travelPlan.intendedDeparture, "intended departure date"));
+    if (Object.hasOwn(travelPlan, "entriesRequested")) {
+      const entriesRequested = clean(travelPlan.entriesRequested, 30);
+      if (!["not_set", "single", "multiple", "transit"].includes(entriesRequested)) {
+        return res.status(400).json({ message: "Choose a valid entry type." });
+      }
+      application.set("travelPlan.entriesRequested", entriesRequested);
+    }
+
+    application.externalReference = clean(req.body?.externalReference ?? application.externalReference, 200);
+    application.embassyName = clean(req.body?.embassyName ?? application.embassyName, 200);
+    application.appointmentLocation = clean(req.body?.appointmentLocation ?? application.appointmentLocation, 300);
+    if (Object.hasOwn(req.body || {}, "appointmentAt")) application.appointmentAt = optionalDate(req.body.appointmentAt, "appointment date");
+    if (Object.hasOwn(req.body || {}, "applicationMethod")) {
+      const applicationMethod = clean(req.body.applicationMethod, 40);
+      if (!["not_set", "online", "paper", "visa_application_centre", "embassy"].includes(applicationMethod)) {
+        return res.status(400).json({ message: "Choose a valid application method." });
+      }
+      application.applicationMethod = applicationMethod as typeof application.applicationMethod;
+    }
+    if (Object.hasOwn(req.body || {}, "formStatus")) {
+      const formStatus = clean(req.body.formStatus, 30);
+      if (!["not_started", "in_progress", "completed"].includes(formStatus)) {
+        return res.status(400).json({ message: "Choose a valid application form status." });
+      }
+      application.formStatus = formStatus as typeof application.formStatus;
+    }
+    if (Object.hasOwn(req.body || {}, "passportReturnStatus")) {
+      const passportReturnStatus = clean(req.body.passportReturnStatus, 40);
+      if (!["not_applicable", "with_applicant", "submitted", "ready_for_collection", "dispatched", "returned"].includes(passportReturnStatus)) {
+        return res.status(400).json({ message: "Choose a valid passport return status." });
+      }
+      application.passportReturnStatus = passportReturnStatus as typeof application.passportReturnStatus;
+    }
+
+    if (Object.keys(governmentFee).length) {
+      const feeStatus = clean(governmentFee.status ?? application.governmentFee?.status, 30);
+      if (!["not_recorded", "pending", "paid", "waived"].includes(feeStatus)) {
+        return res.status(400).json({ message: "Choose a valid government fee status." });
+      }
+      application.set("governmentFee", {
+        amount: Math.max(0, Number(governmentFee.amount ?? application.governmentFee?.amount) || 0),
+        currency: clean(governmentFee.currency ?? application.governmentFee?.currency ?? "USD", 10).toUpperCase(),
+        status: feeStatus,
+        paidAt: Object.hasOwn(governmentFee, "paidAt")
+          ? optionalDate(governmentFee.paidAt, "government fee payment date")
+          : application.governmentFee?.paidAt || (feeStatus === "paid" ? new Date() : null),
+      });
+    }
+
+    const setAttendance = (key: "biometrics" | "interview", value: any) => {
+      if (!Object.keys(value).length) return;
+      const current = application.get(key) || {};
+      const status = clean(value.status ?? current.status, 30);
+      if (!["not_confirmed", "not_required", "required", "scheduled", "completed"].includes(status)) {
+        throw new Error(`Choose a valid ${key} status.`);
+      }
+      application.set(key, {
+        status,
+        appointmentAt: Object.hasOwn(value, "appointmentAt") ? optionalDate(value.appointmentAt, `${key} appointment date`) : current.appointmentAt || null,
+        location: clean(value.location ?? current.location, 300),
+        completedAt: Object.hasOwn(value, "completedAt")
+          ? optionalDate(value.completedAt, `${key} completion date`)
+          : current.completedAt || (status === "completed" ? new Date() : null),
+      });
+    };
+    setAttendance("biometrics", biometrics);
+    setAttendance("interview", interview);
+
+    if (Array.isArray(req.body?.documentChecklist)) {
+      const checklist = req.body.documentChecklist.slice(0, 50).map((document: any, index: number) => {
+        const status = clean(document.status, 40) as VisaDocumentStatus;
+        if (!VISA_DOCUMENT_STATUSES.includes(status)) throw new Error(`Choose a valid status for document ${index + 1}.`);
+        const name = clean(document.name, 200);
+        if (!name) throw new Error(`Document ${index + 1} needs a name.`);
+        const existingDocument = application.documentChecklist.find((entry: any) => entry.key === clean(document.key, 100));
+        return {
+          key: clean(document.key || `custom_${index + 1}`, 100),
+          name,
+          category: clean(document.category || "Supporting evidence", 100),
+          required: Boolean(document.required),
+          status,
+          note: clean(document.note, 500),
+          fileUrl: existingDocument?.fileUrl || "",
+          fileName: existingDocument?.fileName || "",
+          submittedAt: existingDocument?.submittedAt || null,
+        };
+      });
+      application.set("documentChecklist", checklist);
+      if (checklist.some((document: any) => document.status === "revision_required")) {
+        application.set("clientIntake.status", "changes_requested");
+      }
+    }
+    if (Object.hasOwn(req.body || {}, "internalNotes")) application.internalNotes = clean(req.body.internalNotes, 4000);
+
+    const birthDate = application.applicantSnapshot?.dateOfBirth;
+    if (birthDate && birthDate.getTime() > Date.now()) return res.status(400).json({ message: "Date of birth cannot be in the future." });
+    const issueDate = application.passport?.issueDate;
+    const expiryDate = application.passport?.expiryDate;
+    if (issueDate && expiryDate && expiryDate <= issueDate) {
+      return res.status(400).json({ message: "Passport expiry date must be after its issue date." });
+    }
+    const arrival = application.travelPlan?.intendedArrival;
+    const departure = application.travelPlan?.intendedDeparture;
+    if (arrival && departure && departure < arrival) {
+      return res.status(400).json({ message: "Intended departure must be after intended arrival." });
+    }
+
+    const submissionStages: VisaApplicationStatus[] = ["ready_to_submit", "appointment_scheduled", "submitted", "under_review", "approved", "rejected", "completed"];
+    if (submissionStages.includes(nextStatus)) {
+      if (application.clientIntake?.status !== "submitted") {
+        return res.status(409).json({ message: "The client must submit their application details and documents first." });
+      }
+      const missing = [
+        !application.applicantSnapshot?.fullName && "applicant name",
+        !application.applicantSnapshot?.dateOfBirth && "date of birth",
+        !application.applicantSnapshot?.nationality && "nationality",
+        !application.passport?.number && "passport number",
+        !application.passport?.issuingCountry && "passport issuing country",
+        !application.passport?.expiryDate && "passport expiry date",
+        !application.visaType && "visa type",
+        !application.destinationCountry && "destination country",
+      ].filter(Boolean);
+      if (missing.length) return res.status(409).json({ message: `Complete these required fields first: ${missing.join(", ")}.` });
+      const incompleteDocuments = (application.documentChecklist || []).filter(
+        (document) => document.required && !["accepted", "not_applicable"].includes(document.status),
+      );
+      if (incompleteDocuments.length) {
+        return res.status(409).json({ message: `Resolve required documents first: ${incompleteDocuments.map((document) => document.name).join(", ")}.` });
+      }
+      if (application.formStatus !== "completed") return res.status(409).json({ message: "Mark the official application form as completed first." });
+    }
+    if (nextStatus === "appointment_scheduled" && !application.appointmentAt && application.biometrics?.status !== "scheduled" && application.interview?.status !== "scheduled") {
+      return res.status(409).json({ message: "Add the appointment, biometric, or interview date before marking it scheduled." });
+    }
+    if (["submitted", "under_review", "approved", "rejected", "completed"].includes(nextStatus) && !application.externalReference) {
+      return res.status(409).json({ message: "Add the authority application reference before marking the application submitted." });
+    }
+
+    application.status = nextStatus;
+    const statusChanged = previousStatus !== nextStatus;
+    application.lastUpdate = note || (statusChanged
+      ? `Application moved to ${nextStatus.replaceAll("_", " ")}.`
+      : application.lastUpdate || "Application details saved.");
+    if (nextStatus === "submitted" && !application.submittedAt) application.submittedAt = new Date();
+    if (["approved", "rejected", "withdrawn"].includes(nextStatus)) {
+      application.decision = {
+        outcome: nextStatus as "approved" | "rejected" | "withdrawn",
+        decidedAt: new Date(),
+        reason: note,
+      };
+    }
+    if (nextStatus === "completed") application.completedAt = new Date();
+    application.timeline.push(applicationTimeline(
+      statusChanged ? "application_status_changed" : "application_saved",
+      "partner",
+      String(req.partnerId || ""),
+      note || (statusChanged ? application.lastUpdate : "Application workspace updated."),
+      { previousStatus, status: nextStatus },
+    ));
+
+    const record = await PartnerServiceCase.findOne({ caseRef: application.caseRef, selectedPartnerId: req.partnerId });
+    if (!record) return res.status(404).json({ message: "Partner case not found." });
+    record.status = "in_progress";
+    const clientChangesRequested = application.clientIntake?.status === "changes_requested";
+    record.waitingOn = clientChangesRequested || ["documents_pending", "additional_documents_required"].includes(nextStatus) ? "client" : "partner";
+    if (statusChanged || note) {
+      record.timeline.push(timeline(
+        statusChanged ? "visa_application_status_changed" : "visa_application_update",
+        "partner",
+        String(req.partnerId || ""),
+        `${application.applicationRef}: ${application.lastUpdate}`,
+        { applicationRef: application.applicationRef, previousStatus, status: nextStatus },
+      ));
+    }
+
+    await Promise.all([application.save(), record.save()]);
+    if ((statusChanged || note) && record.clientSnapshot.email) {
+      const email = buildVisaApplicationUpdateEmail({
+        clientName: record.clientSnapshot.fullName,
+        caseRef: record.caseRef,
+        applicationRef: application.applicationRef,
+        statusLabel: nextStatus.replaceAll("_", " "),
+        message: application.lastUpdate,
+        caseUrl: nomadsCaseUrl(record.caseRef),
+      });
+      sendMail({ to: record.clientSnapshot.email, ...email }).catch((error) => console.error("Failed to send visa application update email:", error));
+    }
+    const visaApplications = await VisaApplication.find({ caseRef: record.caseRef, partnerId: req.partnerId })
+      .sort({ applicantIndex: 1 })
+      .lean();
+    return res.status(200).json({
+      message: "Visa application updated.",
+      data: { ...partnerSafeCase(record), visaApplications },
+    });
+  } catch (error) {
+    if (error instanceof Error && /^(Enter|Choose|Document)/.test(error.message)) {
+      return res.status(400).json({ message: error.message });
+    }
+    next(error);
+  }
+};
+
+export const postMyCaseProgress = async (req: AuthedRequest, res: Response, next: NextFunction) => {
+  try {
+    const message = clean(req.body?.message, 1000);
+    if (!message) return res.status(400).json({ message: "Add an update before posting." });
+
+    const record = await PartnerServiceCase.findOne({
+      caseRef: routeParam(req.params.caseRef).toUpperCase(),
+      selectedPartnerId: req.partnerId,
+    });
+    if (!record) return res.status(404).json({ message: "Partner case not found." });
+    if (!["payment_confirmed", "in_progress"].includes(record.status)) {
+      return res.status(409).json({ message: "Progress updates can only be posted once payment is confirmed." });
+    }
+
+    record.status = "in_progress";
+    record.timeline.push(timeline("progress_update", "partner", String(req.partnerId || ""), message));
+    await record.save();
+    return res.status(200).json({ message: "Update posted.", data: partnerSafeCase(record) });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const completeMyCase = async (req: AuthedRequest, res: Response, next: NextFunction) => {
+  try {
+    const message = clean(req.body?.message, 1000);
+    const record = await PartnerServiceCase.findOne({
+      caseRef: routeParam(req.params.caseRef).toUpperCase(),
+      selectedPartnerId: req.partnerId,
+    });
+    if (!record) return res.status(404).json({ message: "Partner case not found." });
+    if (!["payment_confirmed", "in_progress"].includes(record.status)) {
+      return res.status(409).json({ message: "This case cannot be marked completed from its current stage." });
+    }
+
+    if (record.service === "visaPartner") {
+      const visaApplications = await VisaApplication.find({ caseRef: record.caseRef, partnerId: req.partnerId })
+        .select("applicationRef status")
+        .lean();
+      const unfinished = visaApplications.filter((application) => !["completed", "withdrawn"].includes(application.status));
+      if (visaApplications.length && unfinished.length) {
+        return res.status(409).json({
+          message: `Complete or withdraw all Visa applications first. ${unfinished.length} application${unfinished.length === 1 ? " is" : "s are"} still active.`,
+        });
+      }
+    }
+
+    record.status = "completed";
+    record.waitingOn = "closed";
+    record.timeline.push(
+      timeline("case_completed", "partner", String(req.partnerId || ""), message || "Visa Support service completed.", { message }),
+    );
+    await record.save();
+    return res.status(200).json({ message: "Case marked completed.", data: partnerSafeCase(record) });
   } catch (error) {
     next(error);
   }
@@ -550,9 +1426,19 @@ export const submitMyCaseQuote = async (req: AuthedRequest, res: Response, next:
       selectedPartnerId: req.partnerId,
     });
     if (!record) return res.status(404).json({ message: "Partner case not found." });
+    await expireQuoteDeadline(record);
     if (!["accepted_awaiting_quote", "negotiating"].includes(record.status)) {
-      return res.status(409).json({ message: "A quote cannot be submitted at this case stage." });
+      return res.status(409).json({ message: record.status === "quote_response_expired" ? "The quote submission window expired. The client can now choose another partner." : "A quote cannot be submitted at this case stage." });
     }
+
+    const planSettings = await getOrCreatePartnerPlanSettings();
+    const platformFeePercent = planSettings.visaServiceCommissionPercent;
+    // The fee is charged on top of what the partner asked for, not deducted
+    // from it — the client pays totalAmount + platformFeeAmount, and the
+    // partner is paid exactly totalAmount, the full amount they requested.
+    const platformFeeAmount = Number((totalAmount * (platformFeePercent / 100)).toFixed(2));
+    const clientTotalAmount = Number((totalAmount + platformFeeAmount).toFixed(2));
+    const partnerPayoutAmount = totalAmount;
 
     record.quoteVersions.forEach((quote) => {
       if (quote.status === "submitted") quote.status = "superseded";
@@ -569,6 +1455,10 @@ export const submitMyCaseQuote = async (req: AuthedRequest, res: Response, next:
       taxAmount,
       subtotal,
       totalAmount,
+      platformFeePercent,
+      platformFeeAmount,
+      clientTotalAmount,
+      partnerPayoutAmount,
       currency,
       inclusions,
       exclusions,
@@ -583,6 +1473,7 @@ export const submitMyCaseQuote = async (req: AuthedRequest, res: Response, next:
     });
     record.status = "quote_received";
     record.waitingOn = "client";
+    record.quoteDueAt = null;
     record.timeline.push(
       timeline("quote_submitted", "partner", String(req.partnerId || ""), `Quote version ${version} submitted.`, {
         version,
@@ -610,7 +1501,7 @@ export const requestMyCaseDocuments = async (req: AuthedRequest, res: Response, 
       selectedPartnerId: req.partnerId,
     });
     if (!record) return res.status(404).json({ message: "Partner case not found." });
-    if (["awaiting_partner", "partner_declined", "partner_response_expired", "cancelled", "completed"].includes(record.status)) {
+    if (["awaiting_partner", "partner_declined", "partner_response_expired", "quote_response_expired", "cancelled", "completed"].includes(record.status)) {
       return res.status(409).json({ message: "Documents cannot be requested at this case stage." });
     }
 
@@ -709,6 +1600,7 @@ export const listCasesAdmin = async (req: Request, res: Response, next: NextFunc
     if (service && isService(service)) query.service = service;
     if (status && isStatus(status)) query.status = status;
     await expireStaleAssignments(query);
+    await expireStaleQuoteDeadlines(query);
     const records = await PartnerServiceCase.find(query)
       .populate("selectedPartnerId", "fullName email isActive")
       .sort({ updatedAt: -1 })
@@ -724,10 +1616,12 @@ export const getCaseAdmin = async (req: Request, res: Response, next: NextFuncti
     const pendingRecord = await PartnerServiceCase.findOne({ caseRef: routeParam(req.params.caseRef).toUpperCase() });
     if (!pendingRecord) return res.status(404).json({ message: "Partner case not found." });
     await expireCaseAssignment(pendingRecord);
+    await expireQuoteDeadline(pendingRecord);
     const record = await PartnerServiceCase.findOne({ caseRef: routeParam(req.params.caseRef).toUpperCase() })
       .populate("selectedPartnerId", "fullName email isActive services")
       .lean();
-    return res.status(200).json({ data: record });
+    const visaApplications = record?.service === "visaPartner" ? await applicationsForCase(record.caseRef) : [];
+    return res.status(200).json({ data: record ? { ...record, visaApplications } : record });
   } catch (error) {
     next(error);
   }

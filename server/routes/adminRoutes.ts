@@ -20,6 +20,11 @@ import {
   selectPartnerForNomadsCase,
   decideNomadsCaseQuote,
   submitNomadsCaseDocument,
+  startNomadsVisaApplications,
+  updateNomadsVisaApplicationIntake,
+  submitNomadsVisaApplicationIntake,
+  createNomadsCasePaymentLink,
+  confirmNomadsCasePayment,
 } from "../controllers/partnerCaseController.js";
 import {
   confirmPartnerPlanPaymentAdmin,
@@ -61,6 +66,11 @@ router.get("/cases/integrations/nomads/:caseRef/eligible-partners", listEligible
 router.post("/cases/integrations/nomads/:caseRef/select-partner", selectPartnerForNomadsCase);
 router.post("/cases/integrations/nomads/:caseRef/quote-decision", decideNomadsCaseQuote);
 router.post("/cases/integrations/nomads/:caseRef/document-requests/:requestId/submit", submitNomadsCaseDocument);
+router.post("/cases/integrations/nomads/:caseRef/applications/start", startNomadsVisaApplications);
+router.patch("/cases/integrations/nomads/:caseRef/applications/:applicationRef", updateNomadsVisaApplicationIntake);
+router.post("/cases/integrations/nomads/:caseRef/applications/:applicationRef/submit", submitNomadsVisaApplicationIntake);
+router.post("/cases/integrations/nomads/:caseRef/payment-link", createNomadsCasePaymentLink);
+router.post("/cases/integrations/nomads/:caseRef/payment-confirmed", confirmNomadsCasePayment);
 router.get("/cases", listCasesAdmin);
 router.get("/cases/:caseRef", getCaseAdmin);
 

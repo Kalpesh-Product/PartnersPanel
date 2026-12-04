@@ -2,6 +2,24 @@ import type { Request, Response, NextFunction } from "express";
 import Commission from "../models/Commission.js";
 import Partner from "../models/Partner.js";
 import { isPartnerService } from "../constants/partnerServices.js";
+import type { AuthedRequest } from "../middlewares/verifyJwt.js";
+import { reconcilePartnerVisaCommissions } from "../utils/commissionLedger.js";
+
+export const listMyCommissions = async (req: AuthedRequest, res: Response, next: NextFunction) => {
+  try {
+    if (!req.partnerId) return res.status(401).json({ message: "Partner authentication is required." });
+    const service = typeof req.query.service === "string" && isPartnerService(req.query.service)
+      ? req.query.service
+      : undefined;
+    if (!service || service === "visaPartner") await reconcilePartnerVisaCommissions(req.partnerId);
+    const query: Record<string, unknown> = { partnerId: req.partnerId };
+    if (service) query.service = service;
+    const commissions = await Commission.find(query).sort({ createdAt: -1 }).lean();
+    return res.status(200).json({ data: commissions });
+  } catch (error) {
+    next(error);
+  }
+};
 
 // GET /api/admin/commissions
 export const listCommissions = async (_req: Request, res: Response, next: NextFunction) => {

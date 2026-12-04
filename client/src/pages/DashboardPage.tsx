@@ -197,14 +197,14 @@ const DashboardPage = () => {
   const leadsRoute = services[0] ? `/services/${services[0]}/leads` : "/dashboard";
 
   const quickLinks = [
-    { key: "support", label: "Customer Support", description: "Handle open support tickets", icon: HelpCircle },
+    { key: "support", label: "Customer Support", description: "Handle open support tickets", icon: HelpCircle, route: "/customer-support" },
     ...services.flatMap((service) => {
       const copy = serviceDashboardCopy[service];
       return [
-        { key: `${service}-leads`, label: copy.lead, description: "View and manage leads", icon: ClipboardList },
-        { key: `${service}-requests`, label: copy.request, description: "Manage service requests", icon: TicketCheck },
-        { key: `${service}-wallet`, label: `${copy.short} Commission Wallet`, description: "Track commission balance", icon: Wallet },
-        { key: `${service}-analytics`, label: copy.analytics, description: "View service analytics", icon: BarChart3 },
+        { key: `${service}-leads`, label: copy.lead, description: "View and manage leads", icon: ClipboardList, route: `/services/${service}/leads` },
+        { key: `${service}-requests`, label: copy.request, description: "Manage service requests", icon: TicketCheck, route: service === "visaPartner" ? "/services/visaPartner/applications" : `/services/${service}#requests` },
+        { key: `${service}-wallet`, label: `${copy.short} Commission Wallet`, description: "Track commission balance", icon: Wallet, route: service === "visaPartner" ? "/services/visaPartner/commission-wallet" : `/services/${service}#wallet` },
+        { key: `${service}-analytics`, label: copy.analytics, description: "View service analytics", icon: BarChart3, route: service === "visaPartner" ? "/services/visaPartner/analytics" : `/services/${service}#analytics` },
       ];
     }),
   ];
@@ -349,7 +349,7 @@ const DashboardPage = () => {
                       <p className="mt-1 text-xs font-pmedium text-slate-500">Open the tools included in your partner account.</p>
                     </div>
                     <div className="relative grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
-                      {quickLinks.map(({ key, ...link }) => <QuickActionTile key={key} {...link} />)}
+                      {quickLinks.map(({ key, route, ...link }) => <QuickActionTile key={key} {...link} onClick={() => navigate(route)} />)}
                     </div>
                   </section>
 

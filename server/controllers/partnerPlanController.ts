@@ -21,6 +21,8 @@ const clientBaseUrl = () =>
 const safeSettings = (settings: Awaited<ReturnType<typeof getOrCreatePartnerPlanSettings>>) => ({
   currency: settings.currency,
   responseExpiryHours: settings.responseExpiryHours,
+  quoteResponseExpiryHours: settings.quoteResponseExpiryHours,
+  visaServiceCommissionPercent: settings.visaServiceCommissionPercent,
   plans: settings.plans,
 });
 
@@ -38,13 +40,23 @@ export const updatePartnerPlanSettingsAdmin = async (req: Request, res: Response
     const settings = await getOrCreatePartnerPlanSettings();
     const currency = String(req.body?.currency || settings.currency).trim().toUpperCase();
     const responseExpiryHours = Number(req.body?.responseExpiryHours);
+    const quoteResponseExpiryHours = Number(req.body?.quoteResponseExpiryHours ?? settings.quoteResponseExpiryHours);
+    const visaServiceCommissionPercent = Number(req.body?.visaServiceCommissionPercent ?? settings.visaServiceCommissionPercent);
     if (!/^[A-Z]{3}$/.test(currency)) return res.status(400).json({ message: "Use a valid three-letter currency." });
     if (!Number.isFinite(responseExpiryHours) || responseExpiryHours < 1 || responseExpiryHours > 168) {
       return res.status(400).json({ message: "Partner response expiry must be between 1 and 168 hours." });
     }
+    if (!Number.isFinite(quoteResponseExpiryHours) || quoteResponseExpiryHours < 1 || quoteResponseExpiryHours > 168) {
+      return res.status(400).json({ message: "Quote submission expiry must be between 1 and 168 hours." });
+    }
+    if (!Number.isFinite(visaServiceCommissionPercent) || visaServiceCommissionPercent < 0 || visaServiceCommissionPercent > 100) {
+      return res.status(400).json({ message: "Commission percentage must be between 0 and 100." });
+    }
 
     settings.currency = currency;
     settings.responseExpiryHours = responseExpiryHours;
+    settings.quoteResponseExpiryHours = quoteResponseExpiryHours;
+    settings.visaServiceCommissionPercent = visaServiceCommissionPercent;
     for (const plan of ["free", "starter", "growth"] as const) {
       const source = req.body?.plans?.[plan];
       if (!source) continue;

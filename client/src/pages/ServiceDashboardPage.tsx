@@ -357,9 +357,9 @@ const ServiceDashboardPage = () => {
 
   const modules = [
     { key: "leads", title: copy.lead, description: `View and manage incoming ${copy.short.toLowerCase()} opportunities.`, icon: ClipboardList, color: "#2563EB", meta: `${totalLeads} total`, route: leadsRoute },
-    { key: "requests", title: copy.request, description: `Track active ${copy.short.toLowerCase()} requests and partner follow-ups.`, icon: TicketCheck, color: "#EA580C", meta: `${openFollowUps} open`, route: `/services/${service}#requests` },
-    { key: "wallet", title: `${copy.short} Commission Wallet`, description: "Review paid and pending commission records.", icon: Wallet, color: "#059669", meta: `${totalCommissions} records`, route: `/services/${service}#wallet` },
-    { key: "analytics", title: copy.analytics, description: "Review service coverage and operational performance.", icon: BarChart3, color: "#7C3AED", meta: `${markets} markets`, route: `/services/${service}#analytics` },
+    { key: "requests", title: copy.request, description: `Track active ${copy.short.toLowerCase()} requests and partner follow-ups.`, icon: TicketCheck, color: "#EA580C", meta: `${openFollowUps} open`, route: service === "visaPartner" ? "/services/visaPartner/applications" : `/services/${service}#requests` },
+    { key: "wallet", title: `${copy.short} Commission Wallet`, description: "Review paid and pending commission records.", icon: Wallet, color: "#059669", meta: `${totalCommissions} records`, route: service === "visaPartner" ? "/services/visaPartner/commission-wallet" : `/services/${service}#wallet` },
+    { key: "analytics", title: copy.analytics, description: "Review service coverage and operational performance.", icon: BarChart3, color: "#7C3AED", meta: `${markets} markets`, route: service === "visaPartner" ? "/services/visaPartner/analytics" : `/services/${service}#analytics` },
   ];
 
   const activityChartOptions: ApexOptions = {

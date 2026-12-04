@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { CalendarDays, Check, CheckCircle2, ChevronDown, Plus, Send, Sparkles, X } from "lucide-react";
 import { toast } from "sonner";
 import api from "../../lib/axios";
@@ -132,6 +132,13 @@ const PartnerQuoteComposer = <T,>({ caseRef, onSubmitted }: PartnerQuoteComposer
   const [customExclusion, setCustomExclusion] = useState("");
   const [notes, setNotes] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [commissionPercent, setCommissionPercent] = useState(0);
+
+  useEffect(() => {
+    api.get("/partners/plans").then(({ data }) => {
+      setCommissionPercent(Number(data?.data?.visaServiceCommissionPercent) || 0);
+    }).catch(() => undefined);
+  }, []);
 
   const minimumDate = useMemo(() => {
     const date = new Date();
@@ -143,8 +150,10 @@ const PartnerQuoteComposer = <T,>({ caseRef, onSubmitted }: PartnerQuoteComposer
     const gross = numberValue(serviceFee) + numberValue(governmentFee) + numberValue(otherCharges);
     const subtotal = Math.max(0, gross - numberValue(discount));
     const tax = subtotal * (numberValue(taxRate) / 100);
-    return { gross, subtotal, tax, total: subtotal + tax };
-  }, [discount, governmentFee, otherCharges, serviceFee, taxRate]);
+    const total = subtotal + tax;
+    const platformFee = total * (commissionPercent / 100);
+    return { gross, subtotal, tax, total, platformFee, clientTotal: total + platformFee };
+  }, [commissionPercent, discount, governmentFee, otherCharges, serviceFee, taxRate]);
 
   const toggleItem = (item: string, selected: string[], setter: (items: string[]) => void) => {
     setter(selected.includes(item) ? selected.filter((entry) => entry !== item) : [...selected, item]);
@@ -229,7 +238,13 @@ const PartnerQuoteComposer = <T,>({ caseRef, onSubmitted }: PartnerQuoteComposer
         <div className="rounded-lg border border-blue-100 bg-blue-50/70 px-3 py-2.5">
           <div className="flex items-center justify-between text-[10px] text-slate-500"><span>Subtotal after discount</span><span>{currency} {totals.subtotal.toFixed(2)}</span></div>
           <div className="mt-1 flex items-center justify-between text-[10px] text-slate-500"><span>Tax</span><span>{currency} {totals.tax.toFixed(2)}</span></div>
-          <div className="mt-2 flex items-center justify-between border-t border-blue-100 pt-2 font-pmedium text-[12px] text-blue-800"><span>Client total</span><span>{currency} {totals.total.toFixed(2)}</span></div>
+          <div className="mt-2 flex items-center justify-between border-t border-blue-100 pt-2 font-pmedium text-[12px] text-emerald-700"><span>You'll receive</span><span>{currency} {totals.total.toFixed(2)}</span></div>
+          {commissionPercent > 0 ? (
+            <>
+              <div className="mt-2 flex items-center justify-between border-t border-blue-100 pt-2 text-[10px] text-slate-500"><span>+ WONO platform fee ({commissionPercent}%, added for the client)</span><span>{currency} {totals.platformFee.toFixed(2)}</span></div>
+              <div className="mt-1 flex items-center justify-between font-pmedium text-[11px] text-blue-800"><span>Client pays</span><span>{currency} {totals.clientTotal.toFixed(2)}</span></div>
+            </>
+          ) : null}
         </div>
         <label className="text-[10px] uppercase tracking-[0.08em] text-slate-500">Expected timeline <span className="text-rose-500">*</span><input value={expectedTimeline} onChange={(event) => setExpectedTimeline(event.target.value)} placeholder="Example: 7–10 business days" className={fieldClass} /></label>
         <label className="text-[10px] uppercase tracking-[0.08em] text-slate-500">Quote valid until <span className="text-rose-500">*</span><div className="relative"><input type="date" min={minimumDate} value={validUntil} onChange={(event) => setValidUntil(event.target.value)} className={`${fieldClass} pr-10`} /><CalendarDays size={15} className="pointer-events-none absolute right-3 top-4 text-slate-400" /></div></label>

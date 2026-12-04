@@ -210,7 +210,13 @@ const Sidebar = ({ services, activeItem, onProfile, onSignOut, onCloseDrawer }: 
     ? location.pathname.split("/")[2] as PartnerService | undefined
     : undefined;
   const activeServiceModule = location.hash.replace(/^#/, "");
-  const routeServiceModule = activeService && (
+  const routeServiceModule = activeService === "visaPartner" && location.pathname.startsWith("/services/visaPartner/applications")
+    ? "requests"
+    : activeService === "visaPartner" && location.pathname.startsWith("/services/visaPartner/commission-wallet")
+      ? "wallet"
+      : activeService === "visaPartner" && location.pathname.startsWith("/services/visaPartner/analytics")
+        ? "analytics"
+    : activeService && (
     location.pathname === `/services/${activeService}/leads` || location.pathname.startsWith(`/services/${activeService}/leads/`)
   )
     ? "leads"
@@ -363,7 +369,17 @@ const Sidebar = ({ services, activeItem, onProfile, onSignOut, onCloseDrawer }: 
                                 collapsed={collapsed}
                                 active={resolvedActiveItem === key}
                                 onClick={() => {
-                                  navigate(module === "leads" ? `/services/${service}/leads` : `/services/${service}#${module}`);
+                                  navigate(
+                                    module === "leads"
+                                      ? `/services/${service}/leads`
+                                      : service === "visaPartner" && module === "requests"
+                                        ? "/services/visaPartner/applications"
+                                        : service === "visaPartner" && module === "wallet"
+                                          ? "/services/visaPartner/commission-wallet"
+                                          : service === "visaPartner" && module === "analytics"
+                                            ? "/services/visaPartner/analytics"
+                                            : `/services/${service}#${module}`,
+                                  );
                                   closeDrawer();
                                 }}
                               />

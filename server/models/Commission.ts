@@ -4,6 +4,7 @@ import { PARTNER_SERVICES, type PartnerService } from "../constants/partnerServi
 // Admin-logged commission ledger entry — a tracked amount owed/paid to a
 // partner for a closed lead, not a real payment integration.
 export interface ICommission extends mongoose.Document {
+  sourceKey?: string;
   partnerId: mongoose.Types.ObjectId;
   service: PartnerService;
   leadRefCode: string;
@@ -17,6 +18,7 @@ export interface ICommission extends mongoose.Document {
 
 const commissionSchema = new Schema<ICommission>(
   {
+    sourceKey: { type: String, trim: true, unique: true, sparse: true },
     partnerId: { type: Schema.Types.ObjectId, ref: "Partner", required: true },
     service: { type: String, enum: PARTNER_SERVICES, required: true },
     leadRefCode: { type: String, trim: true, default: "" },

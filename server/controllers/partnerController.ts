@@ -9,6 +9,7 @@ import PartnerServiceCase from "../models/PartnerServiceCase.js";
 import { PARTNER_SERVICES, isPartnerService, type PartnerService } from "../constants/partnerServices.js";
 import { deleteFileFromS3, uploadFileToS3 } from "../config/s3config.js";
 import { validateStrongPassword } from "../utils/password.js";
+import { reconcilePartnerVisaCommissions } from "../utils/commissionLedger.js";
 
 interface AuthedRequest extends Request {
   partnerId?: string;
@@ -105,6 +106,7 @@ export const getDashboardAnalytics = async (req: AuthedRequest, res: Response, n
   try {
     const partner = await Partner.findById(req.partnerId).select("services").lean();
     if (!partner) return res.status(404).json({ message: "Partner not found." });
+    await reconcilePartnerVisaCommissions(partner._id);
 
     const [commissionDocs, followUpDocs, caseDocs] = await Promise.all([
       Commission.find({ partnerId: partner._id }).select("service status createdAt").lean(),

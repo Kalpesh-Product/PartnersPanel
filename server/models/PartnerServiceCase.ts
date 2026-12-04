@@ -9,6 +9,7 @@ export const PARTNER_CASE_STATUSES = [
   "accepted_awaiting_quote",
   "quote_received",
   "negotiating",
+  "quote_response_expired",
   "quote_declined",
   "quote_accepted",
   "payment_pending",
@@ -41,6 +42,10 @@ export interface IPartnerCaseQuoteVersion {
   taxAmount: number;
   subtotal: number;
   totalAmount: number;
+  platformFeePercent: number;
+  platformFeeAmount: number;
+  clientTotalAmount: number;
+  partnerPayoutAmount: number;
   currency: string;
   inclusions: string[];
   exclusions: string[];
@@ -116,6 +121,7 @@ export interface IPartnerServiceCase extends mongoose.Document {
     decidedAt: Date | null;
   };
   partnerResponseDueAt: Date | null;
+  quoteDueAt: Date | null;
   partnerAssignments: IPartnerCaseAssignment[];
   quoteVersions: IPartnerCaseQuoteVersion[];
   acceptedQuoteVersionId: mongoose.Types.ObjectId | null;
@@ -135,6 +141,16 @@ const quoteVersionSchema = new Schema<IPartnerCaseQuoteVersion>(
     taxAmount: { type: Number, min: 0, default: 0 },
     subtotal: { type: Number, min: 0, default: 0 },
     totalAmount: { type: Number, min: 0, default: 0 },
+    // Snapshotted from PartnerPlanSettings.visaServiceCommissionPercent at the
+    // moment this quote was submitted, so a later change to that global %
+    // never retroactively changes what this partner was already quoted. The
+    // fee is charged on top of the partner's own ask, not deducted from it:
+    // clientTotalAmount = totalAmount + platformFeeAmount, and the partner is
+    // paid totalAmount in full — the fee itself is WONO's revenue alone.
+    platformFeePercent: { type: Number, min: 0, max: 100, default: 0 },
+    platformFeeAmount: { type: Number, min: 0, default: 0 },
+    clientTotalAmount: { type: Number, min: 0, default: 0 },
+    partnerPayoutAmount: { type: Number, min: 0, default: 0 },
     currency: { type: String, trim: true, uppercase: true, minlength: 3, maxlength: 3, required: true },
     inclusions: { type: [String], default: [] },
     exclusions: { type: [String], default: [] },
@@ -247,6 +263,11 @@ const partnerServiceCaseSchema = new Schema<IPartnerServiceCase>(
       decidedAt: { type: Date, default: null },
     },
     partnerResponseDueAt: { type: Date, default: null, index: true },
+    // Deadline for the partner to submit (or resubmit, after a revision
+    // request) a quote once they've accepted the lead. Cleared the moment
+    // they submit one; if it lapses, control reverts to the client the same
+    // way partnerResponseDueAt does.
+    quoteDueAt: { type: Date, default: null, index: true },
     partnerAssignments: { type: [partnerAssignmentSchema], default: [] },
     quoteVersions: { type: [quoteVersionSchema], default: [] },
     acceptedQuoteVersionId: { type: Schema.Types.ObjectId, default: null },

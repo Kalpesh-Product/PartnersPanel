@@ -37,21 +37,32 @@ const StatusChip = ({ status }: { status: string }) => (
   </span>
 );
 
-const ResponseCountdown = ({ dueAt }: { dueAt?: string | null }) => {
-  const [now, setNow] = useState(0);
+const useTicking = () => {
+  const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
-    const initialTimer = window.setTimeout(() => setNow(Date.now()), 0);
     const timer = window.setInterval(() => setNow(Date.now()), 30_000);
-    return () => {
-      window.clearTimeout(initialTimer);
-      window.clearInterval(timer);
-    };
+    return () => window.clearInterval(timer);
   }, []);
+  return now;
+};
+
+const ResponseCountdown = ({ dueAt }: { dueAt?: string | null }) => {
+  const now = useTicking();
   if (!dueAt) return null;
   const remaining = now ? new Date(dueAt).getTime() - now : 0;
   const hours = Math.max(0, Math.floor(remaining / 3_600_000));
   const minutes = Math.max(0, Math.floor((remaining % 3_600_000) / 60_000));
   return <p className="mt-2 text-[10px] text-amber-700">{now === 0 ? "Calculating response time…" : remaining > 0 ? `${hours}h ${minutes}m left to respond` : "Response window ended"}</p>;
+};
+
+const ExpiresInChip = ({ dueAt }: { dueAt?: string | null }) => {
+  const now = useTicking();
+  if (!dueAt) return <span className="text-slate-400">-</span>;
+  const remaining = new Date(dueAt).getTime() - now;
+  if (remaining <= 0) return <span className="text-rose-600">Expired</span>;
+  const hours = Math.floor(remaining / 3_600_000);
+  const minutes = Math.floor((remaining % 3_600_000) / 60_000);
+  return <span className="text-amber-600">{hours}h {minutes}m</span>;
 };
 
 const VisaSupportLeadsPage = () => {
@@ -130,7 +141,15 @@ const VisaSupportLeadsPage = () => {
     { key: "visa", header: "Visa Type", render: (row) => row.requestDetails.visaType || "—" },
     { key: "date", header: "Received", render: (row) => new Intl.DateTimeFormat("en", { day: "2-digit", month: "short", year: "numeric" }).format(new Date(row.createdAt)) },
     { key: "status", header: "Status", render: (row) => <StatusChip status={row.status} /> },
-    { key: "waiting", header: "Waiting On", render: (row) => <span className="capitalize text-slate-700">{row.waitingOn}</span> },
+    {
+      key: "expires",
+      header: "Expires In",
+      render: (row) => {
+        if (row.status === "awaiting_partner") return <ExpiresInChip dueAt={row.partnerResponseDueAt} />;
+        if (["accepted_awaiting_quote", "negotiating"].includes(row.status)) return <ExpiresInChip dueAt={row.quoteDueAt} />;
+        return <span className="text-slate-400">-</span>;
+      },
+    },
   ];
 
   const cards: MetricCard[] = [

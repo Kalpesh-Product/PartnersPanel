@@ -14,6 +14,31 @@ export const trailFor = (pathname: string, hash = ""): BreadcrumbItem[] => {
     const service = pathname.split("/")[2] as PartnerService | undefined;
     if (service && PARTNER_SERVICES.includes(service)) {
       const copy = serviceDashboardCopy[service];
+      if (service === "visaPartner" && pathname.startsWith("/services/visaPartner/applications")) {
+        const caseRef = pathname.split("/")[4];
+        return caseRef
+          ? [
+              { label: SERVICE_LABELS[service], to: `/services/${service}` },
+              { label: copy.request, to: "/services/visaPartner/applications" },
+              { label: caseRef },
+            ]
+          : [
+              { label: SERVICE_LABELS[service], to: `/services/${service}` },
+              { label: copy.request },
+            ];
+      }
+      if (service === "visaPartner" && pathname.startsWith("/services/visaPartner/commission-wallet")) {
+        return [
+          { label: SERVICE_LABELS[service], to: `/services/${service}` },
+          { label: `${copy.short} Commission Wallet` },
+        ];
+      }
+      if (service === "visaPartner" && pathname.startsWith("/services/visaPartner/analytics")) {
+        return [
+          { label: SERVICE_LABELS[service], to: `/services/${service}` },
+          { label: copy.analytics },
+        ];
+      }
       if (pathname.startsWith(`/services/${service}/leads`)) {
         const caseRef = pathname.split("/")[4];
         return caseRef

@@ -23,6 +23,10 @@ const CustomerSupportDashboard = lazy(() => import("./pages/CustomerSupportDashb
 const ServiceDashboardPage = lazy(() => import("./pages/ServiceDashboardPage"));
 const LeadsPage = lazy(() => import("./pages/LeadsPage"));
 const VisaSupportCasePage = lazy(() => import("./pages/VisaSupportCasePage"));
+const VisaApplicationsPage = lazy(() => import("./pages/VisaApplicationsPage"));
+const VisaApplicationWorkspacePage = lazy(() => import("./pages/VisaApplicationWorkspacePage"));
+const VisaCommissionWalletPage = lazy(() => import("./pages/VisaCommissionWalletPage"));
+const VisaAnalyticsPage = lazy(() => import("./pages/VisaAnalyticsPage"));
 
 function App() {
   return (
@@ -48,6 +52,10 @@ function App() {
             <Route path="/customer-support/resolved" element={<CustomerSupportPage modulePage="resolved" />} />
             <Route path="/services/:service" element={<ServiceDashboardPage />} />
             <Route path="/services/:service/leads" element={<LeadsPage />} />
+            <Route path="/services/visaPartner/applications" element={<VisaApplicationsPage />} />
+            <Route path="/services/visaPartner/applications/:caseRef" element={<VisaApplicationWorkspacePage />} />
+            <Route path="/services/visaPartner/commission-wallet" element={<VisaCommissionWalletPage />} />
+            <Route path="/services/visaPartner/analytics" element={<VisaAnalyticsPage />} />
             <Route path="/services/visaPartner/leads/:caseRef" element={<VisaSupportCasePage />} />
             <Route path="/profile" element={<ProfilePage />}>
               <Route index element={<Navigate to="my-profile" replace />} />
