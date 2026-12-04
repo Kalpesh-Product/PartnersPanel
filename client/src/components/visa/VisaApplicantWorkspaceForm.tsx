@@ -2,12 +2,14 @@ import { useMemo, useState } from "react";
 import {
   CalendarClock,
   CheckCircle2,
+  ChevronDown,
   ClipboardCheck,
   FileText,
   LockKeyhole,
   MessageSquareText,
   Plus,
   Save,
+  Send,
   Trash2,
   UserRound,
 } from "lucide-react";
@@ -185,6 +187,7 @@ type Props = {
 const VisaApplicantWorkspaceForm = ({ application, nextStatuses, saving, onSave }: Props) => {
   const [activeTab, setActiveTab] = useState<TabId>("identity");
   const [draft, setDraft] = useState(() => makeDraft(application));
+  const [requirementsOpen, setRequirementsOpen] = useState(false);
 
   const missingItems = useMemo(() => {
     const missing = [
@@ -205,6 +208,10 @@ const VisaApplicantWorkspaceForm = ({ application, nextStatuses, saving, onSave 
   const readinessTotal = 7 + draft.documentChecklist.filter((document) => document.required).length;
   const readinessComplete = Math.max(0, readinessTotal - missingItems.length);
   const readiness = Math.round((readinessComplete / Math.max(1, readinessTotal)) * 100);
+  const unrequestedDocuments = draft.documentChecklist.filter(
+    (document) => document.status === "not_requested" && !document.requestedAt,
+  );
+  const selectedRequirements = unrequestedDocuments.filter((document) => document.required);
 
   const updateDocument = (key: string, update: Partial<VisaApplicationDocument>) => {
     setDraft((current) => ({
@@ -217,14 +224,15 @@ const VisaApplicantWorkspaceForm = ({ application, nextStatuses, saving, onSave 
     const key = `custom_${Date.now()}`;
     setDraft((current) => ({
       ...current,
-      documentChecklist: [...current.documentChecklist, { key, name: "", category: "Other", required: false, status: "not_requested", note: "" }],
+      documentChecklist: [...current.documentChecklist, { key, name: "", category: "Other", required: false, status: "not_requested", note: "", requestedAt: null }],
     }));
   };
 
-  const submit = async () => {
+  const submit = async (sendDocumentRequests = false) => {
     await onSave({
       ...draft,
       governmentFee: { ...draft.governmentFee, amount: Number(draft.governmentFee.amount) || 0 },
+      sendDocumentRequests,
     });
   };
 
@@ -313,21 +321,40 @@ const VisaApplicantWorkspaceForm = ({ application, nextStatuses, saving, onSave 
 
         {activeTab === "documents" ? (
           <div>
-            <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"><div><h3 className="text-[12px] text-slate-800">Document checklist</h3><p className="mt-1 max-w-2xl text-[10px] leading-4 text-slate-500">This is an operational starter checklist. Confirm the exact embassy, consulate or VAC requirements for this applicant and add any category-specific evidence.</p></div><button type="button" onClick={addDocument} className="inline-flex shrink-0 items-center justify-center gap-2 rounded-lg border border-blue-200 px-3 py-2 text-[10px] text-blue-700 hover:bg-blue-50"><Plus size={13} /> Add document</button></div>
+            <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"><div><h3 className="text-[12px] text-slate-800">Document requirements for this traveller</h3><p className="mt-1 max-w-2xl text-[10px] leading-4 text-slate-500">Choose the evidence required for this applicant’s origin, destination and visa category. Sent requirements stay locked, while further requirements can be added later.</p></div><button type="button" onClick={addDocument} className="inline-flex shrink-0 items-center justify-center gap-2 rounded-lg border border-blue-200 px-3 py-2 text-[10px] text-blue-700 hover:bg-blue-50"><Plus size={13} /> Add custom requirement</button></div>
+            <div className="relative mb-4 rounded-xl border border-blue-100 bg-blue-50/60 p-4">
+              <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+                <div>
+                  <p className="text-[11px] text-[#1E3D73]">Request documents from the client</p>
+                  <p className="mt-1 text-[9px] leading-4 text-blue-800/70">Select requirements below and send them once. The application will wait on the client until the documents are received.</p>
+                </div>
+                <div className="flex flex-col gap-2 sm:flex-row">
+                  <button type="button" onClick={() => setRequirementsOpen((open) => !open)} aria-expanded={requirementsOpen} className="inline-flex h-10 min-w-56 items-center justify-between gap-3 rounded-lg border border-blue-200 bg-white px-3 text-[10px] text-slate-700 outline-none focus:ring-2 focus:ring-blue-200">
+                    <span>{selectedRequirements.length ? `${selectedRequirements.length} selected` : "Select document requirements"}</span>
+                    <ChevronDown size={14} className={`transition-transform ${requirementsOpen ? "rotate-180" : ""}`} />
+                  </button>
+                  <button type="button" disabled={saving || !selectedRequirements.length} onClick={() => void submit(true)} className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 text-[10px] text-white transition hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-300 disabled:cursor-not-allowed disabled:opacity-50"><Send size={13} /> {saving ? "Sending..." : `Send ${selectedRequirements.length || ""} request${selectedRequirements.length === 1 ? "" : "s"}`}</button>
+                </div>
+              </div>
+              {requirementsOpen ? <div className="mt-3 grid max-h-64 grid-cols-1 gap-2 overflow-y-auto rounded-lg border border-blue-100 bg-white p-2 sm:grid-cols-2">
+                {unrequestedDocuments.length ? unrequestedDocuments.map((document) => <label key={document.key} className="flex cursor-pointer items-start gap-2 rounded-lg px-3 py-2.5 hover:bg-blue-50"><input type="checkbox" checked={document.required} onChange={(event) => updateDocument(document.key, { required: event.target.checked })} className="mt-0.5 h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500" /><span><span className="block text-[10px] text-slate-700">{document.name || "Untitled custom requirement"}</span><span className="mt-0.5 block text-[8px] text-slate-400">{document.category || "Other"}</span></span></label>) : <p className="col-span-full px-3 py-5 text-center text-[10px] text-slate-500">All current requirements have already been sent. Add a custom requirement if more evidence is needed.</p>}
+              </div> : null}
+            </div>
             <div className="overflow-x-auto rounded-xl border border-slate-200">
               <table className="w-full min-w-[760px] text-left">
                 <thead className="bg-slate-50 text-[9px] uppercase tracking-[0.08em] text-slate-500"><tr><th className="px-4 py-3">Document</th><th className="px-4 py-3">Category</th><th className="px-4 py-3">Required</th><th className="px-4 py-3">Review status</th><th className="px-4 py-3">Instruction / note</th><th className="w-12 px-2 py-3"><span className="sr-only">Actions</span></th></tr></thead>
                 <tbody className="divide-y divide-slate-100">
-                  {draft.documentChecklist.map((document) => (
-                    <tr key={document.key} className="align-top text-[10px] text-slate-700">
-                      <td className="px-4 py-3"><input aria-label="Document name" value={document.name} onChange={(event) => updateDocument(document.key, { name: event.target.value })} className="h-9 min-w-44 w-full rounded-lg border border-slate-200 px-2.5 outline-none focus:border-blue-500" /></td>
-                      <td className="px-4 py-3"><input aria-label="Document category" value={document.category} onChange={(event) => updateDocument(document.key, { category: event.target.value })} className="h-9 w-full rounded-lg border border-slate-200 px-2.5 outline-none focus:border-blue-500" /></td>
-                      <td className="px-4 py-3"><label className="inline-flex items-center gap-2"><input type="checkbox" checked={document.required} onChange={(event) => updateDocument(document.key, { required: event.target.checked })} className="h-4 w-4 rounded border-slate-300 text-blue-600" /> <span>{document.required ? "Yes" : "No"}</span></label></td>
-                      <td className="px-4 py-3"><select aria-label={`Status for ${document.name || "document"}`} value={document.status} onChange={(event) => updateDocument(document.key, { status: event.target.value as VisaDocumentStatus })} className="h-9 w-full rounded-lg border border-slate-200 bg-white px-2.5 outline-none focus:border-blue-500">{Object.entries(DOCUMENT_STATUS_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></td>
+                  {draft.documentChecklist.map((document) => {
+                    const requestLocked = Boolean(document.requestedAt) || document.status !== "not_requested";
+                    return <tr key={document.key} className="align-top text-[10px] text-slate-700">
+                      <td className="px-4 py-3"><input aria-label="Document name" disabled={requestLocked} value={document.name} onChange={(event) => updateDocument(document.key, { name: event.target.value })} className="h-9 min-w-44 w-full rounded-lg border border-slate-200 px-2.5 outline-none focus:border-blue-500 disabled:bg-slate-50 disabled:text-slate-500" /></td>
+                      <td className="px-4 py-3"><input aria-label="Document category" disabled={requestLocked} value={document.category} onChange={(event) => updateDocument(document.key, { category: event.target.value })} className="h-9 w-full rounded-lg border border-slate-200 px-2.5 outline-none focus:border-blue-500 disabled:bg-slate-50 disabled:text-slate-500" /></td>
+                      <td className="px-4 py-3"><label className="inline-flex items-center gap-2"><input type="checkbox" disabled={requestLocked} checked={document.required} onChange={(event) => updateDocument(document.key, { required: event.target.checked })} className="h-4 w-4 rounded border-slate-300 text-blue-600 disabled:opacity-50" /> <span>{requestLocked ? "Sent" : document.required ? "Selected" : "Optional"}</span></label></td>
+                      <td className="px-4 py-3"><select aria-label={`Status for ${document.name || "document"}`} disabled={!requestLocked} value={document.status} onChange={(event) => updateDocument(document.key, { status: event.target.value as VisaDocumentStatus })} className="h-9 w-full rounded-lg border border-slate-200 bg-white px-2.5 outline-none focus:border-blue-500 disabled:bg-slate-50 disabled:text-slate-400">{Object.entries(DOCUMENT_STATUS_LABELS).filter(([value]) => requestLocked ? value !== "not_requested" : value === "not_requested").map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></td>
                       <td className="px-4 py-3"><input aria-label={`Note for ${document.name || "document"}`} value={document.note || ""} onChange={(event) => updateDocument(document.key, { note: event.target.value })} className="h-9 w-full min-w-48 rounded-lg border border-slate-200 px-2.5 outline-none focus:border-blue-500" /></td>
-                      <td className="px-2 py-3">{document.key.startsWith("custom_") ? <button type="button" aria-label={`Remove ${document.name || "document"}`} onClick={() => setDraft((current) => ({ ...current, documentChecklist: current.documentChecklist.filter((item) => item.key !== document.key) }))} className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-400 hover:bg-rose-50 hover:text-rose-600"><Trash2 size={14} /></button> : null}</td>
-                    </tr>
-                  ))}
+                      <td className="px-2 py-3">{document.key.startsWith("custom_") && !requestLocked ? <button type="button" aria-label={`Remove ${document.name || "document"}`} onClick={() => setDraft((current) => ({ ...current, documentChecklist: current.documentChecklist.filter((item) => item.key !== document.key) }))} className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-400 hover:bg-rose-50 hover:text-rose-600"><Trash2 size={14} /></button> : null}</td>
+                    </tr>;
+                  })}
                 </tbody>
               </table>
             </div>
@@ -336,7 +363,7 @@ const VisaApplicantWorkspaceForm = ({ application, nextStatuses, saving, onSave 
 
         {activeTab === "submission" ? (
           <div className="space-y-6">
-            <div><div className="mb-4"><h3 className="text-[12px] text-slate-800">Application and authority submission</h3><p className="mt-1 text-[10px] text-slate-500">Track the official form, fee, authority reference and any required in-person step.</p></div><div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
+            <div><div className="mb-4"><h3 className="text-[12px] text-slate-800">Application and authority submission</h3><p className="mt-1 max-w-3xl text-[10px] leading-4 text-slate-500">Record the current state here for WONO and the client. The official form, submission and follow-up continue on the relevant government, embassy, consulate or VAC system, including any offline appointment or document handling.</p></div><div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
               <label className={labelClass}>Application method<select value={draft.applicationMethod} onChange={(event) => setDraft({ ...draft, applicationMethod: event.target.value as Draft["applicationMethod"] })} className={fieldClass}><option value="not_set">Not confirmed</option><option value="online">Online</option><option value="paper">Paper</option><option value="visa_application_centre">Visa application centre</option><option value="embassy">Embassy / consulate</option></select></label>
               <label className={labelClass}>Official form status *<select value={draft.formStatus} onChange={(event) => setDraft({ ...draft, formStatus: event.target.value as Draft["formStatus"] })} className={fieldClass}><option value="not_started">Not started</option><option value="in_progress">In progress</option><option value="completed">Completed</option></select></label>
               <label className={labelClass}>Authority reference<input value={draft.externalReference} onChange={(event) => setDraft({ ...draft, externalReference: event.target.value })} className={fieldClass} /></label>

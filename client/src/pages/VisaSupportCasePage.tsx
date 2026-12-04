@@ -6,7 +6,6 @@ import {
   Circle,
   Clock3,
   FileCheck2,
-  FilePlus2,
   FolderOpen,
   Plane,
   Send,
@@ -21,41 +20,19 @@ import PartnerQuoteComposer from "../components/visa/PartnerQuoteComposer";
 import {
   VISA_CASE_STATUS_LABELS,
   visaCaseStatusTone,
-  type DocumentRequest,
   type VisaCase,
 } from "../types/visaCase";
 
 const CASE_STEPS = [
   { label: "Lead Received", icon: UserRound },
   { label: "Review & Accept", icon: CheckCircle2 },
-  { label: "Documents & Quote", icon: FileCheck2 },
+  { label: "Prepare Quote", icon: FileCheck2 },
   { label: "Client Review", icon: Clock3 },
   { label: "Payment", icon: WalletCards },
-  { label: "Visa Processing", icon: Plane },
-  { label: "Completed", icon: Check },
-];
-
-const STANDARD_DOCUMENTS = [
-  { name: "Passport bio page", category: "Identity" },
-  { name: "Passport-size photograph", category: "Identity" },
-  { name: "Completed visa application form", category: "Application" },
-  { name: "Travel itinerary", category: "Travel" },
-  { name: "Flight reservation", category: "Travel" },
-  { name: "Accommodation confirmation", category: "Travel" },
-  { name: "Bank statements or proof of funds", category: "Financial" },
-  { name: "Employment letter or business proof", category: "Financial" },
-  { name: "Travel insurance", category: "Travel" },
-  { name: "Invitation or sponsorship letter", category: "Supporting" },
-  { name: "Previous visas and travel history", category: "Supporting" },
-  { name: "National ID or residence permit", category: "Identity" },
-  { name: "Marriage or birth certificate", category: "Dependants" },
-  { name: "Police clearance certificate", category: "Compliance" },
-  { name: "Medical certificate", category: "Compliance" },
 ];
 
 const statusStep = (status: string) => {
-  if (status === "completed") return 6;
-  if (["payment_confirmed", "in_progress"].includes(status)) return 5;
+  if (["payment_confirmed", "in_progress", "completed"].includes(status)) return 4;
   if (["quote_accepted", "payment_pending"].includes(status)) return 4;
   if (["quote_received", "negotiating", "quote_declined"].includes(status)) return 3;
   if (status === "accepted_awaiting_quote") return 2;
@@ -93,52 +70,11 @@ const Panel = ({ title, subtitle, children }: { title: string; subtitle?: string
   </section>
 );
 
-const DocumentStatus = ({ document }: { document: DocumentRequest }) => {
-  const tones: Record<DocumentRequest["status"], string> = {
-    requested: "border-amber-200 bg-amber-50 text-amber-700",
-    submitted: "border-blue-200 bg-blue-50 text-blue-700",
-    approved: "border-emerald-200 bg-emerald-50 text-emerald-700",
-    reupload_requested: "border-rose-200 bg-rose-50 text-rose-700",
-  };
-  return <span className={`rounded-full border px-2 py-1 text-[8px] uppercase tracking-wide ${tones[document.status]}`}>{document.status.replaceAll("_", " ")}</span>;
-};
-
-type DocumentReviewProps = {
-  document: DocumentRequest;
-  note: string;
-  reviewing: boolean;
-  onNoteChange: (value: string) => void;
-  onReview: (action: "approve" | "reupload") => void;
-};
-
-const DocumentReviewActions = ({ document, note, reviewing, onNoteChange, onReview }: DocumentReviewProps) => {
-  if (document.status === "approved") return <p className="mt-2 text-[9px] text-emerald-600">Approved{document.reviewNote ? ` · ${document.reviewNote}` : ""}</p>;
-  if (document.status === "reupload_requested") return <p className="mt-2 text-[9px] text-rose-600">Re-upload requested{document.reviewNote ? `: ${document.reviewNote}` : ""}</p>;
-  if (document.status !== "submitted") return null;
-  return (
-    <div className="mt-2 flex flex-col gap-2 sm:flex-row sm:items-center">
-      <input value={note} onChange={(event) => onNoteChange(event.target.value)} placeholder="Note for the client (required to request re-upload)" className="h-8 min-w-0 flex-1 rounded-md border border-slate-200 px-2.5 text-[10px] text-slate-700 outline-none focus:border-blue-500" />
-      <div className="flex shrink-0 gap-2">
-        <button type="button" disabled={reviewing} onClick={() => onReview("reupload")} className="rounded-md border border-rose-200 bg-white px-2.5 py-1.5 text-[9px] text-rose-600 hover:bg-rose-50 disabled:opacity-50">Request Re-upload</button>
-        <button type="button" disabled={reviewing} onClick={() => onReview("approve")} className="rounded-md bg-emerald-600 px-2.5 py-1.5 text-[9px] text-white hover:bg-emerald-700 disabled:opacity-50">Approve</button>
-      </div>
-    </div>
-  );
-};
-
 const VisaSupportCasePage = () => {
   const { caseRef = "" } = useParams();
   const navigate = useNavigate();
   const [record, setRecord] = useState<VisaCase | null>(null);
   const [loading, setLoading] = useState(true);
-  const [selectedDocuments, setSelectedDocuments] = useState<string[]>([]);
-  const [customDocument, setCustomDocument] = useState("");
-  const [instructions, setInstructions] = useState("");
-  const [deadline, setDeadline] = useState("");
-  const [required, setRequired] = useState(true);
-  const [requestingDocuments, setRequestingDocuments] = useState(false);
-  const [reviewNotes, setReviewNotes] = useState<Record<string, string>>({});
-  const [reviewingId, setReviewingId] = useState("");
   const [cancelling, setCancelling] = useState(false);
   const [cancelReason, setCancelReason] = useState("");
   const [submittingCancel, setSubmittingCancel] = useState(false);
@@ -158,12 +94,14 @@ const VisaSupportCasePage = () => {
     return () => { active = false; };
   }, [caseRef]);
 
+  useEffect(() => {
+    if (record && ["payment_confirmed", "in_progress", "completed"].includes(record.status)) {
+      navigate(`/services/visaPartner/applications/${record.caseRef}`, { replace: true });
+    }
+  }, [navigate, record]);
+
   const currentStep = record ? statusStep(record.status) : 0;
   const latestQuote = record?.quoteVersions?.at(-1);
-  const existingDocumentNames = useMemo(
-    () => new Set((record?.documentRequests || []).map((item) => item.name.toLowerCase())),
-    [record?.documentRequests],
-  );
   const timeline = useMemo(
     () => [...(record?.timeline || [])].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()),
     [record?.timeline],
@@ -174,55 +112,6 @@ const VisaSupportCasePage = () => {
       ...next,
       visaApplications: next.visaApplications ?? current?.visaApplications,
     }));
-  };
-
-  const toggleDocument = (name: string) => {
-    setSelectedDocuments((current) => current.includes(name) ? current.filter((item) => item !== name) : [...current, name]);
-  };
-
-  const sendDocumentRequest = async () => {
-    if (!record) return;
-    const chosen = STANDARD_DOCUMENTS.filter((item) => selectedDocuments.includes(item.name));
-    const custom = customDocument.trim() ? [{ name: customDocument.trim(), category: "Custom" }] : [];
-    const documents = [...chosen, ...custom].map((item) => ({ ...item, instructions: instructions.trim(), deadline: deadline || null, required }));
-    if (!documents.length) {
-      toast.error("Select or add at least one document.");
-      return;
-    }
-    setRequestingDocuments(true);
-    try {
-      const { data } = await api.post(`/partners/me/cases/${record.caseRef}/document-requests`, { documents });
-      applyCaseResult(data.data);
-      setSelectedDocuments([]);
-      setCustomDocument("");
-      setInstructions("");
-      setDeadline("");
-      toast.success("Document request sent to the client.");
-    } catch (error) {
-      toast.error(getErrorMessage(error, "Could not request these documents."));
-    } finally {
-      setRequestingDocuments(false);
-    }
-  };
-
-  const reviewDocument = async (requestId: string, action: "approve" | "reupload") => {
-    if (!record) return;
-    const reviewNote = (reviewNotes[requestId] || "").trim();
-    if (action === "reupload" && !reviewNote) {
-      toast.error("Add a note telling the client what needs to be fixed.");
-      return;
-    }
-    setReviewingId(requestId);
-    try {
-      const { data } = await api.patch(`/partners/me/cases/${record.caseRef}/document-requests/${requestId}`, { action, reviewNote });
-      applyCaseResult(data.data);
-      setReviewNotes((current) => ({ ...current, [requestId]: "" }));
-      toast.success(action === "approve" ? "Document approved." : "Re-upload requested.");
-    } catch (error) {
-      toast.error(getErrorMessage(error, "Could not update this document."));
-    } finally {
-      setReviewingId("");
-    }
   };
 
   const cancelCase = async () => {
@@ -255,9 +144,9 @@ const VisaSupportCasePage = () => {
   const nextAction = record.status === "awaiting_partner"
     ? `Accept or decline this lead${record.partnerResponseDueAt ? ` before ${formatDateTime(record.partnerResponseDueAt)}` : ""}.`
     : record.status === "accepted_awaiting_quote"
-    ? `Request any required documents and prepare the commercial quote${record.quoteDueAt ? ` before ${formatDateTime(record.quoteDueAt)}` : ""}.`
+    ? `Prepare and send the commercial quote${record.quoteDueAt ? ` before ${formatDateTime(record.quoteDueAt)}` : ""}.`
     : record.status === "quote_received"
-      ? "The quote is with the client. Track requested documents while you wait for their response."
+      ? "The quote is with the client. Wait for their approval, revision request, or decline response."
       : record.status === "negotiating"
         ? `Review the client response and submit a revised quote${record.quoteDueAt ? ` before ${formatDateTime(record.quoteDueAt)}` : ""}.`
         : record.status === "quote_response_expired"
@@ -307,45 +196,6 @@ const VisaSupportCasePage = () => {
 
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_330px]">
         <div className="space-y-4">
-          <Panel title="Request Documents" subtitle="Choose the documents the client must upload securely through WONO Nomads.">
-            <div className="p-5">
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                {STANDARD_DOCUMENTS.map((document) => {
-                  const alreadyRequested = existingDocumentNames.has(document.name.toLowerCase());
-                  const selected = selectedDocuments.includes(document.name);
-                  return (
-                    <button key={document.name} type="button" disabled={alreadyRequested} onClick={() => toggleDocument(document.name)} className={`flex min-h-[58px] items-start gap-2.5 rounded-lg border p-3 text-left transition ${alreadyRequested ? "cursor-not-allowed border-slate-100 bg-slate-50 text-slate-400" : selected ? "border-blue-500 bg-blue-50 text-blue-800" : "border-slate-200 bg-white text-slate-700 hover:border-blue-200"}`}>
-                      <span className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border ${alreadyRequested || selected ? "border-blue-600 bg-blue-600 text-white" : "border-slate-300 bg-white"}`}>{alreadyRequested || selected ? <Check size={10} /> : null}</span>
-                      <span><span className="block text-[10px] leading-4">{document.name}</span><span className="mt-0.5 block text-[8px] uppercase tracking-wide opacity-60">{alreadyRequested ? "Already requested" : document.category}</span></span>
-                    </button>
-                  );
-                })}
-              </div>
-
-              <div className="mt-4 grid grid-cols-1 gap-3 rounded-xl bg-slate-50 p-4 sm:grid-cols-2">
-                <label className="text-[9px] uppercase tracking-[0.08em] text-slate-500">Custom document<input value={customDocument} onChange={(event) => setCustomDocument(event.target.value)} placeholder="Add another document" className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-[11px] normal-case tracking-normal text-slate-800 outline-none focus:border-blue-500" /></label>
-                <label className="text-[9px] uppercase tracking-[0.08em] text-slate-500">Submission deadline<input type="date" value={deadline} onChange={(event) => setDeadline(event.target.value)} className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-[11px] normal-case tracking-normal text-slate-800 outline-none focus:border-blue-500" /></label>
-                <label className="text-[9px] uppercase tracking-[0.08em] text-slate-500 sm:col-span-2">Instructions<textarea value={instructions} onChange={(event) => setInstructions(event.target.value)} placeholder="Explain acceptable formats, validity, or any destination-specific requirements." className="mt-1.5 min-h-20 w-full rounded-lg border border-slate-200 bg-white p-3 text-[11px] normal-case tracking-normal text-slate-800 outline-none focus:border-blue-500" /></label>
-                <label className="flex items-center gap-2 text-[10px] text-slate-600"><input type="checkbox" checked={required} onChange={(event) => setRequired(event.target.checked)} className="h-4 w-4 rounded border-slate-300 text-blue-600" /> Mark selected documents as required</label>
-                <div className="flex justify-end"><button type="button" disabled={requestingDocuments} onClick={() => void sendDocumentRequest()} className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2.5 text-[10px] text-white hover:bg-blue-700 disabled:opacity-50"><FilePlus2 size={14} /> {requestingDocuments ? "Sending..." : "Send Document Request"}</button></div>
-              </div>
-
-              {(record.documentRequests || []).length ? (
-                <div className="mt-5">
-                  <p className="text-[9px] uppercase tracking-[0.08em] text-slate-500">Requested documents</p>
-                  <div className="mt-2 divide-y divide-slate-100 rounded-xl border border-slate-200">
-                    {(record.documentRequests || []).map((document) => (
-                      <div key={document._id} className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
-                        <div className="min-w-0"><p className="text-[10px] text-slate-800">{document.name}{document.required ? <span className="ml-1 text-rose-500">*</span> : null}</p><p className="mt-0.5 text-[8px] text-slate-400">{document.category} · Requested {formatDate(document.requestedAt)}{document.deadline ? ` · Due ${formatDate(document.deadline)}` : ""}</p>{document.instructions ? <p className="mt-1 text-[9px] leading-4 text-slate-500">{document.instructions}</p> : null}{document.fileUrl ? <a href={document.fileUrl} target="_blank" rel="noreferrer" className="mt-1 inline-block text-[9px] text-blue-600 underline">{document.fileName || "View uploaded file"}</a> : null}<DocumentReviewActions document={document} note={reviewNotes[document._id] || ""} reviewing={reviewingId === document._id} onNoteChange={(value) => setReviewNotes((current) => ({ ...current, [document._id]: value }))} onReview={(action) => void reviewDocument(document._id, action)} /></div>
-                        <DocumentStatus document={document} />
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              ) : null}
-            </div>
-          </Panel>
-
           {record.status === "accepted_awaiting_quote" || record.status === "negotiating" ? (
             <PartnerQuoteComposer<VisaCase> caseRef={record.caseRef} onSubmitted={setRecord} />
           ) : null}
@@ -393,7 +243,6 @@ const VisaSupportCasePage = () => {
             <div className="space-y-3 p-4 text-[10px]">
               <div className="flex items-center justify-between gap-3"><span className="text-slate-400">Status</span><StatusChip status={record.status} /></div>
               <div className="flex items-center justify-between gap-3"><span className="text-slate-400">Waiting on</span><span className="capitalize text-slate-700">{record.waitingOn}</span></div>
-              <div className="flex items-center justify-between gap-3"><span className="text-slate-400">Documents</span><span className="text-slate-700">{record.documentRequests?.length || 0} requested</span></div>
               <div className="flex items-center justify-between gap-3"><span className="text-slate-400">Quote versions</span><span className="text-slate-700">{record.quoteVersions?.length || 0}</span></div>
               <div className="flex items-center justify-between gap-3"><span className="text-slate-400">Created</span><span className="text-slate-700">{formatDate(record.createdAt)}</span></div>
               {record.quoteDueAt && ["accepted_awaiting_quote", "negotiating"].includes(record.status) ? (

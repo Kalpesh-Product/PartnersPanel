@@ -139,7 +139,7 @@ const DEFAULT_VISA_DOCUMENTS = [
 
 const ensureVisaApplicationsForCase = async (
   record: any,
-  actor: "client" | "partner",
+  actor: "client" | "partner" | "system",
   actorId: string,
 ) => {
   const applicantCount = Math.min(20, Math.max(1, Number(record.requestDetails.travellers) || 1));
@@ -185,6 +185,7 @@ const ensureVisaApplicationsForCase = async (
               note: "",
               fileUrl: "",
               fileName: "",
+              requestedAt: null,
               submittedAt: null,
             })),
             timeline: [applicationTimeline("application_started", actor, actorId, `${reference} created for ${applicantName}.`)],
@@ -413,6 +414,9 @@ export const getNomadsCase = async (req: Request, res: Response, next: NextFunct
     if (!record) return res.status(404).json({ message: "Partner case not found." });
     await expireCaseAssignment(record);
     await expireQuoteDeadline(record);
+    if (record.service === "visaPartner" && record.status === "payment_confirmed" && record.selectedPartnerId) {
+      await ensureVisaApplicationsForCase(record, "system", "");
+    }
     const visaApplications = record.service === "visaPartner"
       ? (await applicationsForCase(record.caseRef)).map(safeVisaApplicationForClient)
       : [];
@@ -704,9 +708,18 @@ export const confirmNomadsCasePayment = async (req: Request, res: Response, next
 
     const record = await PartnerServiceCase.findOne({ caseRef: routeParam(req.params.caseRef).toUpperCase() });
     if (!record) return res.status(404).json({ message: "Partner case not found." });
-    if (record.status === "payment_confirmed") {
+    const paymentAlreadyConfirmed = record.timeline.some((entry: any) => entry.event === "payment_confirmed");
+    if (paymentAlreadyConfirmed) {
+      let visaApplications = await applicationsForCase(record.caseRef);
+      if (!visaApplications.length && !["completed", "cancelled"].includes(record.status)) {
+        ({ visaApplications } = await ensureVisaApplicationsForCase(record, "system", ""));
+      }
       await syncCommissionForCase(record);
-      return res.status(200).json({ message: "Payment already confirmed.", data: record.toObject(), idempotent: true });
+      return res.status(200).json({
+        message: "Payment already confirmed. Visa applications are active.",
+        data: { ...record.toObject(), visaApplications },
+        idempotent: true,
+      });
     }
     if (!["quote_accepted", "payment_pending"].includes(record.status)) {
       return res.status(409).json({ message: "This case is not awaiting payment." });
@@ -739,8 +752,12 @@ export const confirmNomadsCasePayment = async (req: Request, res: Response, next
     }
 
     await record.save();
+    const { visaApplications } = await ensureVisaApplicationsForCase(record, "system", "");
     await syncCommissionForCase(record);
-    return res.status(200).json({ message: "Payment confirmed.", data: record.toObject() });
+    return res.status(200).json({
+      message: "Payment confirmed. Visa applications are ready.",
+      data: { ...record.toObject(), visaApplications },
+    });
   } catch (error) {
     next(error);
   }
@@ -812,6 +829,9 @@ export const getMyCase = async (req: AuthedRequest, res: Response, next: NextFun
     if (!record) return res.status(404).json({ message: "Partner case not found." });
     await expireCaseAssignment(record);
     await expireQuoteDeadline(record);
+    if (record.service === "visaPartner" && record.status === "payment_confirmed" && record.selectedPartnerId) {
+      await ensureVisaApplicationsForCase(record, "system", "");
+    }
     const visaApplications = record.service === "visaPartner"
       ? await VisaApplication.find({ caseRef: record.caseRef, partnerId: req.partnerId }).sort({ applicantIndex: 1 }).lean()
       : [];
@@ -1073,16 +1093,20 @@ export const updateMyVisaApplication = async (req: AuthedRequest, res: Response,
   try {
     const reference = routeParam(req.params.applicationRef).toUpperCase();
     const nextStatus = clean(req.body?.status, 80).toLowerCase();
+    const sendDocumentRequests = Boolean(req.body?.sendDocumentRequests);
     const note = clean(req.body?.note, 1000);
-    if (!isVisaApplicationStatus(nextStatus)) {
+    if (!sendDocumentRequests && !isVisaApplicationStatus(nextStatus)) {
       return res.status(400).json({ message: "Choose a valid Visa application status." });
     }
 
     const application = await VisaApplication.findOne({ applicationRef: reference, partnerId: req.partnerId });
     if (!application) return res.status(404).json({ message: "Visa application not found." });
-    if (application.status !== nextStatus && !VISA_APPLICATION_TRANSITIONS[application.status].includes(nextStatus)) {
+    const targetStatus: VisaApplicationStatus = sendDocumentRequests
+      ? ["submitted", "under_review"].includes(application.status) ? "additional_documents_required" : "documents_pending"
+      : nextStatus as VisaApplicationStatus;
+    if (application.status !== targetStatus && !VISA_APPLICATION_TRANSITIONS[application.status].includes(targetStatus)) {
       return res.status(409).json({
-        message: `Application cannot move from ${application.status.replaceAll("_", " ")} to ${nextStatus.replaceAll("_", " ")}.`,
+        message: `Application cannot move from ${application.status.replaceAll("_", " ")} to ${targetStatus.replaceAll("_", " ")}.`,
       });
     }
 
@@ -1181,21 +1205,30 @@ export const updateMyVisaApplication = async (req: AuthedRequest, res: Response,
     setAttendance("interview", interview);
 
     if (Array.isArray(req.body?.documentChecklist)) {
-      const checklist = req.body.documentChecklist.slice(0, 50).map((document: any, index: number) => {
-        const status = clean(document.status, 40) as VisaDocumentStatus;
-        if (!VISA_DOCUMENT_STATUSES.includes(status)) throw new Error(`Choose a valid status for document ${index + 1}.`);
-        const name = clean(document.name, 200);
-        if (!name) throw new Error(`Document ${index + 1} needs a name.`);
+      const incomingChecklist = req.body.documentChecklist.slice(0, 50);
+      const missingLockedDocument = application.documentChecklist.find(
+        (entry: any) => (entry.requestedAt || entry.status !== "not_requested") && !incomingChecklist.some((document: any) => clean(document.key, 100) === entry.key),
+      );
+      if (missingLockedDocument) {
+        return res.status(409).json({ message: `${missingLockedDocument.name} has already been requested and cannot be removed.` });
+      }
+      const checklist = incomingChecklist.map((document: any, index: number) => {
+        const incomingStatus = clean(document.status, 40) as VisaDocumentStatus;
+        if (!VISA_DOCUMENT_STATUSES.includes(incomingStatus)) throw new Error(`Choose a valid status for document ${index + 1}.`);
         const existingDocument = application.documentChecklist.find((entry: any) => entry.key === clean(document.key, 100));
+        const requestStarted = Boolean(existingDocument?.requestedAt) || (existingDocument && existingDocument.status !== "not_requested");
+        const name = clean(requestStarted ? existingDocument?.name : document.name, 200);
+        if (!name) throw new Error(`Document ${index + 1} needs a name.`);
         return {
           key: clean(document.key || `custom_${index + 1}`, 100),
           name,
-          category: clean(document.category || "Supporting evidence", 100),
-          required: Boolean(document.required),
-          status,
+          category: clean(requestStarted ? existingDocument?.category : document.category || "Supporting evidence", 100),
+          required: requestStarted ? Boolean(existingDocument?.required) : Boolean(document.required),
+          status: requestStarted && incomingStatus === "not_requested" ? existingDocument?.status || "requested" : requestStarted ? incomingStatus : "not_requested",
           note: clean(document.note, 500),
           fileUrl: existingDocument?.fileUrl || "",
           fileName: existingDocument?.fileName || "",
+          requestedAt: existingDocument?.requestedAt || null,
           submittedAt: existingDocument?.submittedAt || null,
         };
       });
@@ -1220,7 +1253,7 @@ export const updateMyVisaApplication = async (req: AuthedRequest, res: Response,
     }
 
     const submissionStages: VisaApplicationStatus[] = ["ready_to_submit", "appointment_scheduled", "submitted", "under_review", "approved", "rejected", "completed"];
-    if (submissionStages.includes(nextStatus)) {
+    if (submissionStages.includes(targetStatus)) {
       if (application.clientIntake?.status !== "submitted") {
         return res.status(409).json({ message: "The client must submit their application details and documents first." });
       }
@@ -1243,57 +1276,75 @@ export const updateMyVisaApplication = async (req: AuthedRequest, res: Response,
       }
       if (application.formStatus !== "completed") return res.status(409).json({ message: "Mark the official application form as completed first." });
     }
-    if (nextStatus === "appointment_scheduled" && !application.appointmentAt && application.biometrics?.status !== "scheduled" && application.interview?.status !== "scheduled") {
+    if (targetStatus === "appointment_scheduled" && !application.appointmentAt && application.biometrics?.status !== "scheduled" && application.interview?.status !== "scheduled") {
       return res.status(409).json({ message: "Add the appointment, biometric, or interview date before marking it scheduled." });
     }
-    if (["submitted", "under_review", "approved", "rejected", "completed"].includes(nextStatus) && !application.externalReference) {
+    if (["submitted", "under_review", "approved", "rejected", "completed"].includes(targetStatus) && !application.externalReference) {
       return res.status(409).json({ message: "Add the authority application reference before marking the application submitted." });
     }
 
-    application.status = nextStatus;
-    const statusChanged = previousStatus !== nextStatus;
-    application.lastUpdate = note || (statusChanged
-      ? `Application moved to ${nextStatus.replaceAll("_", " ")}.`
+    const newlyRequestedDocuments = sendDocumentRequests
+      ? (application.documentChecklist || []).filter(
+        (document) => document.required && document.status === "not_requested" && !document.requestedAt,
+      )
+      : [];
+    if (sendDocumentRequests && !newlyRequestedDocuments.length) {
+      return res.status(409).json({ message: "Select at least one new document requirement before sending." });
+    }
+    if (sendDocumentRequests) {
+      const requestedAt = new Date();
+      newlyRequestedDocuments.forEach((document) => {
+        document.status = "requested";
+        document.requestedAt = requestedAt;
+      });
+    }
+
+    application.status = targetStatus;
+    const statusChanged = previousStatus !== targetStatus;
+    application.lastUpdate = sendDocumentRequests
+      ? `Document requirements sent: ${newlyRequestedDocuments.map((document) => document.name).join(", ")}.`
+      : note || (statusChanged
+      ? `Application moved to ${targetStatus.replaceAll("_", " ")}.`
       : application.lastUpdate || "Application details saved.");
-    if (nextStatus === "submitted" && !application.submittedAt) application.submittedAt = new Date();
-    if (["approved", "rejected", "withdrawn"].includes(nextStatus)) {
+    if (targetStatus === "submitted" && !application.submittedAt) application.submittedAt = new Date();
+    if (["approved", "rejected", "withdrawn"].includes(targetStatus)) {
       application.decision = {
-        outcome: nextStatus as "approved" | "rejected" | "withdrawn",
+        outcome: targetStatus as "approved" | "rejected" | "withdrawn",
         decidedAt: new Date(),
         reason: note,
       };
     }
-    if (nextStatus === "completed") application.completedAt = new Date();
+    if (targetStatus === "completed") application.completedAt = new Date();
     application.timeline.push(applicationTimeline(
-      statusChanged ? "application_status_changed" : "application_saved",
+      sendDocumentRequests ? "document_requirements_sent" : statusChanged ? "application_status_changed" : "application_saved",
       "partner",
       String(req.partnerId || ""),
-      note || (statusChanged ? application.lastUpdate : "Application workspace updated."),
-      { previousStatus, status: nextStatus },
+      sendDocumentRequests ? application.lastUpdate : note || (statusChanged ? application.lastUpdate : "Application workspace updated."),
+      { previousStatus, status: targetStatus, documentKeys: newlyRequestedDocuments.map((document) => document.key) },
     ));
 
     const record = await PartnerServiceCase.findOne({ caseRef: application.caseRef, selectedPartnerId: req.partnerId });
     if (!record) return res.status(404).json({ message: "Partner case not found." });
     record.status = "in_progress";
     const clientChangesRequested = application.clientIntake?.status === "changes_requested";
-    record.waitingOn = clientChangesRequested || ["documents_pending", "additional_documents_required"].includes(nextStatus) ? "client" : "partner";
-    if (statusChanged || note) {
+    record.waitingOn = sendDocumentRequests || clientChangesRequested || ["documents_pending", "additional_documents_required"].includes(targetStatus) ? "client" : "partner";
+    if (statusChanged || note || sendDocumentRequests) {
       record.timeline.push(timeline(
-        statusChanged ? "visa_application_status_changed" : "visa_application_update",
+        sendDocumentRequests ? "document_requirements_sent" : statusChanged ? "visa_application_status_changed" : "visa_application_update",
         "partner",
         String(req.partnerId || ""),
         `${application.applicationRef}: ${application.lastUpdate}`,
-        { applicationRef: application.applicationRef, previousStatus, status: nextStatus },
+        { applicationRef: application.applicationRef, previousStatus, status: targetStatus, documentKeys: newlyRequestedDocuments.map((document) => document.key) },
       ));
     }
 
     await Promise.all([application.save(), record.save()]);
-    if ((statusChanged || note) && record.clientSnapshot.email) {
+    if ((statusChanged || note || sendDocumentRequests) && record.clientSnapshot.email) {
       const email = buildVisaApplicationUpdateEmail({
         clientName: record.clientSnapshot.fullName,
         caseRef: record.caseRef,
         applicationRef: application.applicationRef,
-        statusLabel: nextStatus.replaceAll("_", " "),
+        statusLabel: targetStatus.replaceAll("_", " "),
         message: application.lastUpdate,
         caseUrl: nomadsCaseUrl(record.caseRef),
       });
@@ -1501,8 +1552,10 @@ export const requestMyCaseDocuments = async (req: AuthedRequest, res: Response, 
       selectedPartnerId: req.partnerId,
     });
     if (!record) return res.status(404).json({ message: "Partner case not found." });
-    if (["awaiting_partner", "partner_declined", "partner_response_expired", "quote_response_expired", "cancelled", "completed"].includes(record.status)) {
-      return res.status(409).json({ message: "Documents cannot be requested at this case stage." });
+    if (record.status !== "in_progress") {
+      return res.status(409).json({
+        message: "Document requirements can only be managed after payment from the Visa Applications workspace.",
+      });
     }
 
     const existingNames = new Set(record.documentRequests.map((item) => normalize(item.name)));

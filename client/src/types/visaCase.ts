@@ -83,6 +83,7 @@ export type VisaApplicationDocument = {
   note?: string;
   fileUrl?: string;
   fileName?: string;
+  requestedAt?: string | null;
   submittedAt?: string | null;
 };
 

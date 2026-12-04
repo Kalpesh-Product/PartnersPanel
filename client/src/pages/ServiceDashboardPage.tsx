@@ -636,7 +636,11 @@ const ServiceDashboardPage = () => {
           actions={service === "visaPartner" ? (row) => (
             <button
               type="button"
-              onClick={() => navigate(`/services/visaPartner/leads/${row.caseRef}`)}
+              onClick={() => navigate(
+                ["payment_confirmed", "in_progress", "completed"].includes(row.status)
+                  ? `/services/visaPartner/applications/${row.caseRef}`
+                  : `/services/visaPartner/leads/${row.caseRef}`,
+              )}
               className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-50 text-blue-600 hover:bg-blue-100"
               aria-label={`Open ${row.caseRef}`}
             >

@@ -22,6 +22,7 @@ const CustomerSupportPage = lazy(() => import("./pages/CustomerSupportPage"));
 const CustomerSupportDashboard = lazy(() => import("./pages/CustomerSupportDashboard"));
 const ServiceDashboardPage = lazy(() => import("./pages/ServiceDashboardPage"));
 const LeadsPage = lazy(() => import("./pages/LeadsPage"));
+const VisaSupportLeadsPage = lazy(() => import("./pages/VisaSupportLeadsPage"));
 const VisaSupportCasePage = lazy(() => import("./pages/VisaSupportCasePage"));
 const VisaApplicationsPage = lazy(() => import("./pages/VisaApplicationsPage"));
 const VisaApplicationWorkspacePage = lazy(() => import("./pages/VisaApplicationWorkspacePage"));
@@ -51,6 +52,7 @@ function App() {
             <Route path="/customer-support/raised" element={<CustomerSupportPage modulePage="raised" />} />
             <Route path="/customer-support/resolved" element={<CustomerSupportPage modulePage="resolved" />} />
             <Route path="/services/:service" element={<ServiceDashboardPage />} />
+            <Route path="/services/visaPartner/leads" element={<VisaSupportLeadsPage />} />
             <Route path="/services/:service/leads" element={<LeadsPage />} />
             <Route path="/services/visaPartner/applications" element={<VisaApplicationsPage />} />
             <Route path="/services/visaPartner/applications/:caseRef" element={<VisaApplicationWorkspacePage />} />

@@ -38,6 +38,7 @@ export interface IVisaApplicationDocument {
   note: string;
   fileUrl: string;
   fileName: string;
+  requestedAt: Date | null;
   submittedAt: Date | null;
 }
 
@@ -152,6 +153,7 @@ const applicationDocumentSchema = new Schema<IVisaApplicationDocument>(
     note: { type: String, trim: true, default: "" },
     fileUrl: { type: String, trim: true, default: "" },
     fileName: { type: String, trim: true, default: "" },
+    requestedAt: { type: Date, default: null },
     submittedAt: { type: Date, default: null },
   },
   { _id: true },
