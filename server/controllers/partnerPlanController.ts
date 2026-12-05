@@ -2,6 +2,7 @@ import type { Request, Response, NextFunction } from "express";
 import Partner from "../models/Partner.js";
 import PartnerPlanPayment from "../models/PartnerPlanPayment.js";
 import { getOrCreatePartnerPlanSettings } from "../models/PartnerPlanSettings.js";
+import { leadsUsedThisMonth, partnerLeadAllowance } from "./partnerCaseController.js";
 
 interface AuthedRequest extends Request {
   partnerId?: string;
@@ -73,6 +74,39 @@ export const updatePartnerPlanSettingsAdmin = async (req: Request, res: Response
     }
     await settings.save();
     return res.status(200).json({ message: "Partner plan pricing and response expiry updated.", data: safeSettings(settings) });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const getMyPlanBilling = async (req: AuthedRequest, res: Response, next: NextFunction) => {
+  try {
+    const [partner, settings] = await Promise.all([
+      Partner.findById(req.partnerId),
+      getOrCreatePartnerPlanSettings(),
+    ]);
+    if (!partner) return res.status(404).json({ message: "Partner not found." });
+    const leadAllowance = await partnerLeadAllowance(partner.plan);
+    const leadsUsed = await leadsUsedThisMonth(partner._id);
+    return res.status(200).json({
+      data: {
+        plan: partner.plan,
+        billingCycle: partner.billingCycle,
+        planRequest: partner.planRequest,
+        currency: settings.currency,
+        leadAllowance,
+        leadsUsed,
+      },
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const listMyPlanPayments = async (req: AuthedRequest, res: Response, next: NextFunction) => {
+  try {
+    const data = await PartnerPlanPayment.find({ partnerId: req.partnerId }).sort({ createdAt: -1 }).lean();
+    return res.status(200).json({ data });
   } catch (error) {
     next(error);
   }
@@ -185,6 +219,11 @@ export const confirmPartnerPlanPaymentAdmin = async (req: Request, res: Response
       stripeSubscriptionId,
       amount,
       currency,
+      periodStart,
+      periodEnd,
+      stripeInvoiceId,
+      hostedInvoiceUrl,
+      invoicePdfUrl,
     } = req.body || {};
     if (!partnerId || !stripeCheckoutSessionId || !["starter", "growth"].includes(plan)) {
       return res.status(400).json({ message: "Valid partner plan payment details are required." });
@@ -198,6 +237,19 @@ export const confirmPartnerPlanPaymentAdmin = async (req: Request, res: Response
     if (!partner) return res.status(404).json({ message: "Partner not found." });
 
     const wasAlreadyApplied = existingPayment?.status === "paid";
+    const paidAt = existingPayment?.paidAt || new Date();
+    const resolvedPeriodStart = periodStart ? new Date(periodStart) : paidAt;
+    const resolvedPeriodEnd = periodEnd
+      ? new Date(periodEnd)
+      : new Date(
+          resolvedPeriodStart.getFullYear() + (billingCycle === "annual" ? 1 : 0),
+          resolvedPeriodStart.getMonth() + (billingCycle === "monthly" ? 1 : 0),
+          resolvedPeriodStart.getDate(),
+          resolvedPeriodStart.getHours(),
+          resolvedPeriodStart.getMinutes(),
+          resolvedPeriodStart.getSeconds(),
+          resolvedPeriodStart.getMilliseconds(),
+        );
     partner.plan = plan;
     partner.billingCycle = billingCycle;
     partner.stripeCustomerId = String(stripeCustomerId || partner.stripeCustomerId || "");
@@ -221,9 +273,14 @@ export const confirmPartnerPlanPaymentAdmin = async (req: Request, res: Response
       {
         $set: {
           status: "paid",
-          paidAt: existingPayment?.paidAt || new Date(),
+          paidAt,
           stripeCustomerId: String(stripeCustomerId || ""),
           stripeSubscriptionId: String(stripeSubscriptionId || ""),
+          stripeInvoiceId: String(stripeInvoiceId || ""),
+          hostedInvoiceUrl: String(hostedInvoiceUrl || ""),
+          invoicePdfUrl: String(invoicePdfUrl || ""),
+          periodStart: resolvedPeriodStart,
+          periodEnd: resolvedPeriodEnd,
         },
         $setOnInsert: {
           partnerId: partner._id,

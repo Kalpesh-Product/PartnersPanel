@@ -70,6 +70,7 @@ const DashboardPage = () => {
   const [analytics, setAnalytics] = useState<PartnerDashboardAnalytics | null>(null);
   const [planAllowances, setPlanAllowances] = useState<Partial<Record<PartnerPlanKey, number>>>({});
   const [submittingPlan, setSubmittingPlan] = useState<string | null>(null);
+  const [planPeriod, setPlanPeriod] = useState<{ periodLabel: string | null; daysLeft: number | null }>({ periodLabel: null, daysLeft: null });
 
   const refreshServiceRequests = useCallback(async () => {
     try {
@@ -102,6 +103,23 @@ const DashboardPage = () => {
         free: data.data.plans.free?.leadAllowance,
         starter: data.data.plans.starter?.leadAllowance,
         growth: data.data.plans.growth?.leadAllowance,
+      });
+    }).catch(() => undefined);
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    // Same latest-paid-period -> days-left calc as PlanBillingPage.tsx, so the
+    // "Upgrade Plan" card here shows the same current-cycle date range/countdown.
+    api.get("/partners/me/plan-payments").then(({ data }) => {
+      if (!active) return;
+      const payments: Array<{ status: string; periodStart?: string | null; periodEnd?: string | null }> = Array.isArray(data?.data) ? data.data : [];
+      const latestPaid = payments.find((payment) => payment.status === "paid");
+      if (!latestPaid?.periodStart || !latestPaid?.periodEnd) return;
+      setPlanPeriod({
+        periodLabel: `${shortDate(latestPaid.periodStart)} – ${shortDate(latestPaid.periodEnd)}`,
+        daysLeft: Math.ceil((new Date(latestPaid.periodEnd).getTime() - Date.now()) / 86_400_000),
       });
     }).catch(() => undefined);
     return () => { active = false; };
@@ -252,6 +270,8 @@ const DashboardPage = () => {
                         leadAllowance={leadAllowance}
                         pendingPlan={pendingPlan}
                         onUpgrade={() => setUpgradeOpen(true)}
+                        periodLabel={planPeriod.periodLabel}
+                        daysLeft={planPeriod.daysLeft}
                       />
                     </div>
                   </section>

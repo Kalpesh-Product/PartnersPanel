@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { CheckCircle2, Clock3, FileCheck2, Plane, PlayCircle, Send, UserRound } from "lucide-react";
+import { CheckCircle2, Clock3, ExternalLink, FileCheck2, Plane, Send, UserRound } from "lucide-react";
 import { useNavigate, useParams } from "react-router-dom";
 import { toast } from "sonner";
 import VisaApplicantWorkspaceForm from "../components/visa/VisaApplicantWorkspaceForm";
@@ -48,7 +48,6 @@ const VisaApplicationWorkspacePage = () => {
   const navigate = useNavigate();
   const [record, setRecord] = useState<VisaCase | null>(null);
   const [loading, setLoading] = useState(true);
-  const [starting, setStarting] = useState(false);
   const [savingRef, setSavingRef] = useState("");
   const [progressMessage, setProgressMessage] = useState("");
   const [postingProgress, setPostingProgress] = useState(false);
@@ -73,6 +72,12 @@ const VisaApplicationWorkspacePage = () => {
   const completedApplications = applications.filter((application) => ["completed", "withdrawn"].includes(application.status)).length;
   const submittedApplications = applications.filter((application) => ["submitted", "under_review", "approved", "rejected", "completed"].includes(application.status)).length;
   const pendingDocuments = record?.documentRequests?.filter((document) => ["requested", "reupload_requested"].includes(document.status)).length || 0;
+  const submittedIntakes = applications.filter((application) => application.clientIntake?.status === "submitted").length;
+  const paymentEvent = useMemo(
+    () => [...(record?.timeline || [])].reverse().find((event) => event.event === "payment_confirmed"),
+    [record?.timeline],
+  );
+  const invoiceUrl = String(paymentEvent?.metadata?.invoiceUrl || paymentEvent?.metadata?.invoicePdfUrl || "");
 
   const activity = useMemo(
     () => [...(record?.timeline || [])]
@@ -83,20 +88,6 @@ const VisaApplicationWorkspacePage = () => {
 
   const applyCaseResult = (next: VisaCase) => {
     setRecord((current) => ({ ...next, visaApplications: next.visaApplications ?? current?.visaApplications }));
-  };
-
-  const startApplications = async () => {
-    if (!record) return;
-    setStarting(true);
-    try {
-      const { data } = await api.post(`/partners/me/cases/${record.caseRef}/applications/start`);
-      applyCaseResult(data.data);
-      toast.success(data.message || "Visa applications started.");
-    } catch (error) {
-      toast.error(getErrorMessage(error, "Could not start the Visa applications."));
-    } finally {
-      setStarting(false);
-    }
   };
 
   const saveApplication = async (application: VisaApplication, payload: Record<string, unknown>) => {
@@ -161,15 +152,26 @@ const VisaApplicationWorkspacePage = () => {
         {[{ label: "Applicants", value: Math.max(1, Number(record.requestDetails.travellers) || 1), icon: UserRound, tone: "text-blue-600 bg-blue-50" }, { label: "Applications started", value: applications.length, icon: Plane, tone: "text-violet-600 bg-violet-50" }, { label: "Submitted", value: submittedApplications, icon: Send, tone: "text-amber-600 bg-amber-50" }, { label: "Completed", value: completedApplications, icon: CheckCircle2, tone: "text-emerald-600 bg-emerald-50" }].map(({ label, value, icon: Icon, tone }) => <div key={label} className="rounded-xl border border-slate-200 bg-white p-4"><span className={`flex h-8 w-8 items-center justify-center rounded-lg ${tone}`}><Icon size={15} /></span><p className="mt-3 text-xl text-slate-900">{value}</p><p className="mt-0.5 text-[9px] text-slate-500">{label}</p></div>)}
       </div>
 
-      {!applications.length ? (
+      {!applications.length || submittedIntakes < applications.length ? (
         <section className="rounded-xl border border-blue-200 bg-blue-50 p-5">
-          <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between"><div className="flex items-start gap-3"><span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-blue-600 text-white"><PlayCircle size={18} /></span><div><h2 className="text-[12px] text-[#1E3D73]">Start the Visa application process</h2><p className="mt-1 max-w-2xl text-[10px] leading-5 text-blue-800/70">Payment is complete. Create one application form for each traveller and begin document verification, appointment and embassy submission tracking here.</p></div></div><button type="button" disabled={starting} onClick={() => void startApplications()} className="inline-flex shrink-0 items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-2.5 text-[10px] text-white hover:bg-blue-700 disabled:opacity-50"><PlayCircle size={14} /> {starting ? "Starting..." : "Start Applications"}</button></div>
+          <div className="flex items-start gap-3"><span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-blue-600 text-white"><Clock3 size={18} /></span><div><h2 className="text-[12px] text-[#1E3D73]">Waiting for client application details</h2><p className="mt-1 max-w-2xl text-[10px] leading-5 text-blue-800/70">{applications.length ? `${applications.length - submittedIntakes} of ${applications.length} traveller forms still need to be submitted by the client. ` : "The client has not opened the traveller forms yet. "}Submitted information appears below for review; you do not recreate or complete the client form.</p></div></div>
         </section>
       ) : null}
 
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_310px]">
         <div className="space-y-4">
           {applications.map((application) => {
+            const intakeReady = ["submitted", "changes_requested"].includes(application.clientIntake?.status || "draft");
+            if (!intakeReady) {
+              return (
+                <section key={application.applicationRef} className="rounded-xl border border-slate-200 bg-white p-5">
+                  <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                    <div><div className="flex flex-wrap items-center gap-2"><h2 className="text-[13px] text-[#1E3D73]">Traveller {application.applicantIndex}</h2><span className="text-[9px] text-slate-400">{application.applicationRef}</span></div><p className="mt-1 text-[10px] text-slate-500">Application form not submitted by the client yet.</p></div>
+                    <span className="inline-flex self-start rounded-full border border-amber-200 bg-amber-50 px-3 py-1.5 text-[9px] text-amber-700">Waiting for client</span>
+                  </div>
+                </section>
+              );
+            }
             const nextStatuses = APPLICATION_TRANSITIONS[application.status];
             return (
               <VisaApplicantWorkspaceForm
@@ -186,7 +188,7 @@ const VisaApplicationWorkspacePage = () => {
         </div>
 
         <aside className="space-y-4">
-          <Panel title="Application Summary"><div className="space-y-3 p-4 text-[10px]"><div className="flex justify-between gap-3"><span className="text-slate-400">Client</span><span className="text-right text-slate-700">{record.clientSnapshot.fullName}</span></div><div className="flex justify-between gap-3"><span className="text-slate-400">Nationality</span><span className="text-right text-slate-700">{record.clientSnapshot.nationality || "—"}</span></div><div className="flex justify-between gap-3"><span className="text-slate-400">Destination</span><span className="text-right text-slate-700">{record.requestDetails.destinationCountry || "—"}</span></div><div className="flex justify-between gap-3"><span className="text-slate-400">Pending documents</span><span className="text-right text-slate-700">{pendingDocuments}</span></div><button type="button" onClick={() => navigate(`/services/visaPartner/leads/${record.caseRef}`)} className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-[10px] text-blue-600 hover:bg-blue-50">View Original Lead & Quote</button></div></Panel>
+           <Panel title="Application Summary"><div className="space-y-3 p-4 text-[10px]"><div className="flex justify-between gap-3"><span className="text-slate-400">Client</span><span className="text-right text-slate-700">{record.clientSnapshot.fullName}</span></div>{record.clientSnapshot.email ? <div className="flex justify-between gap-3"><span className="text-slate-400">Email</span><a href={`mailto:${record.clientSnapshot.email}`} className="min-w-0 truncate text-right text-blue-600 hover:underline">{record.clientSnapshot.email}</a></div> : null}{record.clientSnapshot.contactNumber ? <div className="flex justify-between gap-3"><span className="text-slate-400">Phone</span><a href={`tel:${record.clientSnapshot.contactCode || ""}${record.clientSnapshot.contactNumber}`} className="text-right text-blue-600 hover:underline">{[record.clientSnapshot.contactCode, record.clientSnapshot.contactNumber].filter(Boolean).join(" ")}</a></div> : null}<div className="flex justify-between gap-3"><span className="text-slate-400">Nationality</span><span className="text-right text-slate-700">{record.clientSnapshot.nationality || "—"}</span></div><div className="flex justify-between gap-3"><span className="text-slate-400">Destination</span><span className="text-right text-slate-700">{record.requestDetails.destinationCountry || "—"}</span></div><div className="flex justify-between gap-3"><span className="text-slate-400">Pending documents</span><span className="text-right text-slate-700">{pendingDocuments}</span></div>{invoiceUrl ? <a href={invoiceUrl} target="_blank" rel="noreferrer" className="flex w-full items-center justify-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-[10px] text-emerald-700 hover:bg-emerald-100">View payment invoice <ExternalLink size={12} /></a> : null}<button type="button" onClick={() => navigate(`/services/visaPartner/leads/${record.caseRef}`)} className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-[10px] text-blue-600 hover:bg-blue-50">View Original Lead & Quote</button></div></Panel>
           <Panel title="Application Activity"><div className="max-h-[520px] overflow-y-auto p-4">{activity.length ? <div className="space-y-4">{activity.map((event) => <div key={event._id || `${event.event}-${event.createdAt}`} className="flex gap-3"><span className="mt-1 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-blue-50 text-blue-600"><Clock3 size={10} /></span><div><p className="text-[9px] leading-4 text-slate-700">{event.message}</p><p className="mt-0.5 text-[8px] text-slate-400">{formatDate(event.createdAt)}</p></div></div>)}</div> : <div className="py-8 text-center"><FileCheck2 size={22} className="mx-auto text-slate-300" /><p className="mt-2 text-[9px] text-slate-400">Application activity will appear here.</p></div>}</div></Panel>
         </aside>
       </div>

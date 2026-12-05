@@ -28,6 +28,9 @@ const VisaApplicationsPage = lazy(() => import("./pages/VisaApplicationsPage"));
 const VisaApplicationWorkspacePage = lazy(() => import("./pages/VisaApplicationWorkspacePage"));
 const VisaCommissionWalletPage = lazy(() => import("./pages/VisaCommissionWalletPage"));
 const VisaAnalyticsPage = lazy(() => import("./pages/VisaAnalyticsPage"));
+const PlanBillingPage = lazy(() => import("./pages/PlanBillingPage"));
+const ReviewsRatingsPage = lazy(() => import("./pages/ReviewsRatingsPage"));
+const ReviewsRatingsDashboard = lazy(() => import("./pages/ReviewsRatingsDashboard"));
 
 function App() {
   return (
@@ -59,6 +62,9 @@ function App() {
             <Route path="/services/visaPartner/commission-wallet" element={<VisaCommissionWalletPage />} />
             <Route path="/services/visaPartner/analytics" element={<VisaAnalyticsPage />} />
             <Route path="/services/visaPartner/leads/:caseRef" element={<VisaSupportCasePage />} />
+            <Route path="/plan-billing" element={<PlanBillingPage />} />
+            <Route path="/reviews-ratings" element={<ReviewsRatingsDashboard />} />
+            <Route path="/reviews-ratings/all" element={<ReviewsRatingsPage />} />
             <Route path="/profile" element={<ProfilePage />}>
               <Route index element={<Navigate to="my-profile" replace />} />
               <Route path="company-details" element={<CompanyDetails />} />

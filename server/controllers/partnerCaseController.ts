@@ -17,7 +17,7 @@ import { PARTNER_SERVICES, type PartnerService } from "../constants/partnerServi
 import type { AuthedRequest } from "../middlewares/verifyJwt.js";
 import { syncCommissionForCase } from "../utils/commissionLedger.js";
 import { sendMail } from "../config/mailer.js";
-import { buildNewLeadEmail, buildVisaApplicationUpdateEmail } from "../utils/emailTemplates.js";
+import { buildNewLeadEmail, buildPartnerCaseStatusEmail, buildVisaApplicationUpdateEmail } from "../utils/emailTemplates.js";
 
 const clean = (value: unknown, max = 500) => String(value ?? "").trim().slice(0, max);
 const routeParam = (value: string | string[] | undefined) => clean(Array.isArray(value) ? value[0] : value, 120);
@@ -53,13 +53,13 @@ const startOfCurrentMonth = () => {
   return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
 };
 
-const leadsUsedThisMonth = (partnerId: mongoose.Types.ObjectId | string) =>
+export const leadsUsedThisMonth = (partnerId: mongoose.Types.ObjectId | string) =>
   PartnerServiceCase.countDocuments({
     selectedPartnerId: partnerId,
     timeline: { $elemMatch: { event: "payment_confirmed", createdAt: { $gte: startOfCurrentMonth() } } },
   });
 
-const partnerLeadAllowance = async (plan: string) => {
+export const partnerLeadAllowance = async (plan: string) => {
   const settings = await getOrCreatePartnerPlanSettings();
   const tier = settings.plans[plan as "free" | "starter" | "growth"];
   return Number(tier?.leadAllowance) || 0;
@@ -266,17 +266,102 @@ const partnerCard = (partner: any, service: PartnerService, assignment?: any) =>
 const findOwnedCase = (caseRefValue: string, nomadUserId: string) =>
   PartnerServiceCase.findOne({ caseRef: caseRefValue.toUpperCase(), nomadUserId });
 
-const PARTNER_PRIVATE_CLIENT_FIELDS =
-  "-clientSnapshot.email -clientSnapshot.contactCode -clientSnapshot.contactNumber";
-
 const partnerSafeCase = (record: any) => {
   const value = typeof record?.toObject === "function" ? record.toObject() : { ...record };
-  if (value?.clientSnapshot) {
+  const contactUnlocked = ["payment_confirmed", "in_progress", "completed"].includes(value?.status);
+  if (value?.clientSnapshot && !contactUnlocked) {
     delete value.clientSnapshot.email;
     delete value.clientSnapshot.contactCode;
     delete value.clientSnapshot.contactNumber;
   }
   return value;
+};
+
+const clientSafeCase = (record: any) => {
+  const value = typeof record?.toObject === "function" ? record.toObject() : { ...record };
+  const contactUnlocked = ["payment_confirmed", "in_progress", "completed"].includes(value?.status);
+  if (value?.partnerSnapshot && !contactUnlocked) {
+    delete value.partnerSnapshot.email;
+    delete value.partnerSnapshot.contactCode;
+    delete value.partnerSnapshot.contactNumber;
+  }
+  return value;
+};
+
+const syncPartnerContactSnapshot = async (record: any) => {
+  if (!["payment_confirmed", "in_progress", "completed"].includes(record?.status) || !record?.selectedPartnerId || !record?.partnerSnapshot) return;
+  if (record.partnerSnapshot.email && record.partnerSnapshot.contactNumber) return;
+  const partner = await Partner.findById(record.selectedPartnerId).select("email contactCode contactNumber");
+  if (!partner) return;
+  record.set("partnerSnapshot.email", partner.email || "");
+  record.set("partnerSnapshot.contactCode", partner.contactCode || "");
+  record.set("partnerSnapshot.contactNumber", partner.contactNumber || "");
+  await record.save();
+};
+
+const money = (value: number) => Number(value.toFixed(2));
+
+const quoteTotalsForServiceFee = (quote: any, serviceFeeValue: number) => {
+  const serviceFee = money(serviceFeeValue);
+  const governmentFee = Math.max(0, Number(quote?.governmentFee || 0));
+  const otherCharges = Math.max(0, Number(quote?.otherCharges || 0));
+  const discount = Math.max(0, Number(quote?.discount || 0));
+  const taxRate = Math.max(0, Number(quote?.taxRate || 0));
+  const subtotal = money(serviceFee + governmentFee + otherCharges - discount);
+  if (subtotal <= 0) return null;
+  const taxAmount = money(subtotal * (taxRate / 100));
+  const totalAmount = money(subtotal + taxAmount);
+  const platformFeePercent = Math.max(0, Number(quote?.platformFeePercent || 0));
+  const platformFeeAmount = money(totalAmount * (platformFeePercent / 100));
+  return {
+    serviceFee,
+    governmentFee,
+    otherCharges,
+    discount,
+    taxRate,
+    taxAmount,
+    subtotal,
+    totalAmount,
+    platformFeePercent,
+    platformFeeAmount,
+    clientTotalAmount: money(totalAmount + platformFeeAmount),
+    partnerPayoutAmount: totalAmount,
+  };
+};
+
+const acceptNegotiatedOffer = (record: any, offer: any) => {
+  const sourceQuote = record.quoteVersions.at(-1);
+  if (!sourceQuote) return null;
+  const totals = quoteTotalsForServiceFee(sourceQuote, Number(offer.amount));
+  if (!totals) return null;
+
+  record.quoteVersions.forEach((quote: any) => {
+    if (quote.status === "submitted") quote.status = "superseded";
+  });
+  record.quoteVersions.push({
+    version: record.quoteVersions.length + 1,
+    amount: totals.totalAmount,
+    ...totals,
+    currency: sourceQuote.currency,
+    inclusions: [...(sourceQuote.inclusions || [])],
+    exclusions: [...(sourceQuote.exclusions || [])],
+    validUntil: sourceQuote.validUntil,
+    notes: sourceQuote.notes || "",
+    expectedTimeline: sourceQuote.expectedTimeline,
+    paymentTerms: sourceQuote.paymentTerms || "",
+    status: "accepted",
+    createdBy: offer.proposedBy,
+    createdById: offer.proposedById,
+    createdAt: new Date(),
+  });
+  const acceptedQuote = record.quoteVersions.at(-1);
+  offer.status = "accepted";
+  offer.resolvedAt = new Date();
+  record.acceptedQuoteVersionId = acceptedQuote._id;
+  record.status = "quote_accepted";
+  record.waitingOn = "payment";
+  record.quoteDueAt = null;
+  return acceptedQuote;
 };
 
 const expireCaseAssignment = async (record: any) => {
@@ -417,10 +502,11 @@ export const getNomadsCase = async (req: Request, res: Response, next: NextFunct
     if (record.service === "visaPartner" && record.status === "payment_confirmed" && record.selectedPartnerId) {
       await ensureVisaApplicationsForCase(record, "system", "");
     }
+    await syncPartnerContactSnapshot(record);
     const visaApplications = record.service === "visaPartner"
       ? (await applicationsForCase(record.caseRef)).map(safeVisaApplicationForClient)
       : [];
-    return res.status(200).json({ data: { ...record.toObject(), visaApplications } });
+    return res.status(200).json({ data: { ...clientSafeCase(record), visaApplications } });
   } catch (error) {
     next(error);
   }
@@ -441,7 +527,7 @@ export const listNomadsCases = async (req: Request, res: Response, next: NextFun
     await expireStaleAssignments(query);
     await expireStaleQuoteDeadlines(query);
     const records = await PartnerServiceCase.find(query).sort({ updatedAt: -1 }).lean();
-    return res.status(200).json({ data: records });
+    return res.status(200).json({ data: records.map(clientSafeCase) });
   } catch (error) {
     next(error);
   }
@@ -493,7 +579,7 @@ export const listEligiblePartners = async (req: Request, res: Response, next: Ne
       // options just because they happen to have a better rating.
       .sort((a, b) => Number(Boolean(a.unavailable)) - Number(Boolean(b.unavailable)));
 
-    return res.status(200).json({ data: eligible, case: record.toObject() });
+    return res.status(200).json({ data: eligible, case: clientSafeCase(record) });
   } catch (error) {
     next(error);
   }
@@ -509,7 +595,7 @@ export const selectPartnerForNomadsCase = async (req: Request, res: Response, ne
     await expireCaseAssignment(record);
     await expireQuoteDeadline(record);
     if (record.selectedPartnerId?.toString() === partnerId && record.status === "awaiting_partner") {
-      return res.status(200).json({ message: "Partner already selected.", data: record, idempotent: true });
+      return res.status(200).json({ message: "Partner already selected.", data: clientSafeCase(record), idempotent: true });
     }
     if (!["partner_selection", "partner_declined", "partner_response_expired", "quote_response_expired"].includes(record.status)) {
       return res.status(409).json({ message: "The partner can no longer be changed for this case." });
@@ -542,9 +628,11 @@ export const selectPartnerForNomadsCase = async (req: Request, res: Response, ne
       fullName: partner.fullName,
       companyName: details?.companyName || partner.fullName,
       email: partner.email,
+      contactCode: partner.contactCode || "",
+      contactNumber: partner.contactNumber || "",
     };
     record.status = "awaiting_partner";
-    record.waitingOn = "partner";
+    record.waitingOn = "client";
     record.partnerDecision = { status: "pending", reason: "", decidedAt: null };
     record.partnerResponseDueAt = responseDueAt;
     record.partnerAssignments.push({
@@ -584,7 +672,7 @@ export const selectPartnerForNomadsCase = async (req: Request, res: Response, ne
       });
       sendMail({ to: partner.email, ...email }).catch((error) => console.error("Failed to send new-lead email:", error));
     }
-    return res.status(200).json({ message: "Partner selected successfully.", data: record });
+    return res.status(200).json({ message: "Partner selected successfully.", data: clientSafeCase(record) });
   } catch (error) {
     next(error);
   }
@@ -595,8 +683,9 @@ export const decideNomadsCaseQuote = async (req: Request, res: Response, next: N
     const nomadUserId = clean(req.body?.nomadUserId, 120);
     const decision = clean(req.body?.decision, 20).toLowerCase();
     const reason = clean(req.body?.reason, 1000);
-    if (!["accepted", "declined"].includes(decision)) {
-      return res.status(400).json({ message: "Quote decision must be accepted or declined." });
+    const counterAmount = Number(req.body?.counterAmount);
+    if (!["accepted", "declined", "countered", "cancelled"].includes(decision)) {
+      return res.status(400).json({ message: "Choose to accept, negotiate, request a revision, or decline the quote." });
     }
     if (decision === "declined" && !reason) {
       return res.status(400).json({ message: "Add the changes you need before requesting a revised quote." });
@@ -604,33 +693,146 @@ export const decideNomadsCaseQuote = async (req: Request, res: Response, next: N
 
     const record = await findOwnedCase(routeParam(req.params.caseRef), nomadUserId);
     if (!record) return res.status(404).json({ message: "Partner case not found." });
-    if (record.status !== "quote_received") {
+    if (!["quote_received", "negotiating"].includes(record.status) || record.waitingOn !== "client") {
       return res.status(409).json({ message: "This quote is no longer awaiting your review." });
     }
     const quote = record.quoteVersions.at(-1);
-    if (!quote || quote.status !== "submitted") {
+    if (!quote || !["submitted", "superseded"].includes(quote.status)) {
       return res.status(409).json({ message: "No active quote is available for review." });
     }
 
+    const negotiations = record.negotiationOffers || [];
+    const activePartnerOffer = [...negotiations]
+      .reverse()
+      .find((offer: any) => offer.proposedBy === "partner" && offer.status === "pending");
+
+    if (decision === "countered") {
+      const currentServiceFee = Number(activePartnerOffer?.amount || quote.serviceFee || quote.amount);
+      if (!Number.isFinite(counterAmount) || counterAmount <= 0) {
+        return res.status(400).json({ message: "Enter a valid counter-offer amount." });
+      }
+      if (counterAmount >= currentServiceFee) {
+        return res.status(400).json({
+          message: `Your counter-offer must be lower than ${quote.currency} ${currentServiceFee.toLocaleString()}.`,
+        });
+      }
+      if (!quoteTotalsForServiceFee(quote, counterAmount)) {
+        return res.status(400).json({ message: "This counter-offer is too low for the fixed fees in the quote." });
+      }
+
+      if (activePartnerOffer) {
+        activePartnerOffer.status = "superseded";
+        activePartnerOffer.resolvedAt = new Date();
+      }
+      const round = negotiations.length + 1;
+      record.negotiationOffers.push({
+        round,
+        amount: money(counterAmount),
+        currency: quote.currency,
+        proposedBy: "client",
+        proposedById: nomadUserId,
+        respondingToAmount: currentServiceFee,
+        message: reason,
+        status: "pending",
+        createdAt: new Date(),
+        resolvedAt: null,
+      });
+      const responseWindow = await quoteResponseWindow();
+      record.status = "negotiating";
+      record.waitingOn = "partner";
+      record.quoteDueAt = responseWindow.dueAt;
+      record.timeline.push(
+        timeline(
+          "client_counter_offer",
+          "client",
+          nomadUserId,
+          `Client proposed ${quote.currency} ${money(counterAmount).toLocaleString()} as the professional service fee.`,
+          { round, counterAmount: money(counterAmount), previousAmount: currentServiceFee, reason },
+        ),
+      );
+
+      const partner = record.selectedPartnerId ? await Partner.findById(record.selectedPartnerId) : null;
+      if (partner) {
+        partner.notifications.push({
+          title: "Client sent a counter-offer",
+          description: `${record.clientSnapshot.fullName} proposed ${quote.currency} ${money(counterAmount).toLocaleString()} for case ${record.caseRef}.`,
+          category: "visa-lead",
+          isActionRequired: true,
+          readAt: null,
+          targetUrl: `/services/visaPartner/leads/${record.caseRef}`,
+          createdAt: new Date(),
+        });
+      }
+      await Promise.all([record.save(), partner?.save()]);
+      sendPartnerCaseEmail(
+        record,
+        "Client sent a counter-offer",
+        "Action required",
+        `${record.clientSnapshot.fullName} proposed ${quote.currency} ${money(counterAmount).toLocaleString()} as the professional service fee.`,
+      );
+      return res.status(200).json({
+        message: "Your counter-offer was sent to the partner.",
+        data: clientSafeCase(record),
+      });
+    }
+
+    if (decision === "cancelled") {
+      negotiations.forEach((offer: any) => {
+        if (offer.status === "pending") {
+          offer.status = "declined";
+          offer.resolvedAt = new Date();
+        }
+      });
+      record.quoteVersions.forEach((item: any) => {
+        if (item.status === "submitted") item.status = "declined";
+      });
+      record.status = "quote_declined";
+      record.waitingOn = "closed";
+      record.quoteDueAt = null;
+      record.timeline.push(
+        timeline("quote_declined", "client", nomadUserId, reason || "Client declined the quote.", { reason }),
+      );
+      await record.save();
+      sendPartnerCaseEmail(record, "Client declined the quote", "Quote declined", reason || "The client declined your quote. No payment is due.");
+      return res.status(200).json({ message: "Quote declined. No payment is due.", data: clientSafeCase(record) });
+    }
+
     const accepted = decision === "accepted";
-    quote.status = accepted ? "accepted" : "declined";
-    record.status = accepted ? "quote_accepted" : "negotiating";
-    record.waitingOn = accepted ? "payment" : "partner";
-    if (accepted) record.acceptedQuoteVersionId = (quote as any)._id;
-    if (!accepted) record.quoteDueAt = (await quoteResponseWindow()).dueAt;
+    if (accepted && activePartnerOffer) {
+      const negotiatedQuote = acceptNegotiatedOffer(record, activePartnerOffer);
+      if (!negotiatedQuote) {
+        return res.status(409).json({ message: "The negotiated amount cannot be applied to this quote." });
+      }
+    } else {
+      quote.status = accepted ? "accepted" : "declined";
+      record.status = accepted ? "quote_accepted" : "negotiating";
+      record.waitingOn = accepted ? "payment" : "partner";
+      if (accepted) record.acceptedQuoteVersionId = (quote as any)._id;
+      if (!accepted) record.quoteDueAt = (await quoteResponseWindow()).dueAt;
+    }
     record.timeline.push(
       timeline(
         accepted ? "quote_accepted" : "quote_revision_requested",
         "client",
         nomadUserId,
         accepted ? `Quote version ${quote.version} accepted.` : `Quote revision requested: ${reason}`,
-        { version: quote.version, reason },
+        {
+          version: record.quoteVersions.at(-1)?.version || quote.version,
+          reason,
+          negotiatedAmount: activePartnerOffer?.amount,
+        },
       ),
     );
     await record.save();
+    sendPartnerCaseEmail(
+      record,
+      accepted ? "Client accepted your quote" : "Client requested a quote revision",
+      accepted ? "Awaiting payment" : "Action required",
+      accepted ? "The client accepted your quote and can now complete payment." : `The client requested changes: ${reason}`,
+    );
     return res.status(200).json({
       message: accepted ? "Quote accepted. Payment instructions will follow." : "Your revision request was sent to the partner.",
-      data: record.toObject(),
+      data: clientSafeCase(record),
     });
   } catch (error) {
     next(error);
@@ -646,6 +848,37 @@ const nomadsCaseUrl = (caseRef: string) =>
 
 const partnerCaseUrl = (caseRef: string) =>
   `${String(process.env.PARTNERS_PANEL_CLIENT_URL || process.env.CORS_ORIGIN || "http://localhost:5173").split(",")[0].trim().replace(/\/+$/, "")}/services/visaPartner/leads/${caseRef}`;
+
+const partnerApplicationUrl = (caseRef: string) =>
+  `${String(process.env.PARTNERS_PANEL_CLIENT_URL || process.env.CORS_ORIGIN || "http://localhost:5173").split(",")[0].trim().replace(/\/+$/, "")}/services/visaPartner/applications/${caseRef}`;
+
+const sendClientCaseEmail = (record: any, headline: string, statusLabel: string, message: string) => {
+  if (!record?.clientSnapshot?.email) return;
+  const email = buildPartnerCaseStatusEmail({
+    recipientName: record.clientSnapshot.fullName,
+    headline,
+    preview: message,
+    message,
+    caseRef: record.caseRef,
+    statusLabel,
+    caseUrl: nomadsCaseUrl(record.caseRef),
+  });
+  sendMail({ to: record.clientSnapshot.email, ...email }).catch((error) => console.error("Failed to send client case email:", error));
+};
+
+const sendPartnerCaseEmail = (record: any, headline: string, statusLabel: string, message: string, application = false) => {
+  if (!record?.partnerSnapshot?.email) return;
+  const email = buildPartnerCaseStatusEmail({
+    recipientName: record.partnerSnapshot.fullName || record.partnerSnapshot.companyName,
+    headline,
+    preview: message,
+    message,
+    caseRef: record.caseRef,
+    statusLabel,
+    caseUrl: application ? partnerApplicationUrl(record.caseRef) : partnerCaseUrl(record.caseRef),
+  });
+  sendMail({ to: record.partnerSnapshot.email, ...email }).catch((error) => console.error("Failed to send partner case email:", error));
+};
 
 export const createNomadsCasePaymentLink = async (req: Request, res: Response, next: NextFunction) => {
   try {
@@ -694,7 +927,7 @@ export const createNomadsCasePaymentLink = async (req: Request, res: Response, n
       }),
     );
     await record.save();
-    return res.status(200).json({ message: "Payment link created.", paymentLinkUrl: masterPayload.paymentLinkUrl, data: record.toObject() });
+    return res.status(200).json({ message: "Payment link created.", paymentLinkUrl: masterPayload.paymentLinkUrl, data: clientSafeCase(record) });
   } catch (error) {
     next(error);
   }
@@ -705,6 +938,9 @@ export const confirmNomadsCasePayment = async (req: Request, res: Response, next
     const amount = Number(req.body?.amount) || 0;
     const currency = clean(req.body?.currency, 3).toUpperCase();
     const stripePaymentLinkId = clean(req.body?.stripePaymentLinkId, 200);
+    const stripeInvoiceId = clean(req.body?.stripeInvoiceId, 200);
+    const invoiceUrl = clean(req.body?.invoiceUrl, 1000);
+    const invoicePdfUrl = clean(req.body?.invoicePdfUrl, 1000);
 
     const record = await PartnerServiceCase.findOne({ caseRef: routeParam(req.params.caseRef).toUpperCase() });
     if (!record) return res.status(404).json({ message: "Partner case not found." });
@@ -717,7 +953,7 @@ export const confirmNomadsCasePayment = async (req: Request, res: Response, next
       await syncCommissionForCase(record);
       return res.status(200).json({
         message: "Payment already confirmed. Visa applications are active.",
-        data: { ...record.toObject(), visaApplications },
+        data: { ...clientSafeCase(record), visaApplications },
         idempotent: true,
       });
     }
@@ -730,6 +966,9 @@ export const confirmNomadsCasePayment = async (req: Request, res: Response, next
     record.timeline.push(
       timeline("payment_confirmed", "system", "", `Payment of ${currency} ${amount.toLocaleString()} confirmed.`, {
         stripePaymentLinkId,
+        stripeInvoiceId,
+        invoiceUrl,
+        invoicePdfUrl,
         amount,
         currency,
       }),
@@ -740,9 +979,9 @@ export const confirmNomadsCasePayment = async (req: Request, res: Response, next
       if (partner) {
         partner.notifications.push({
           title: "Payment received",
-          description: `${record.clientSnapshot.fullName} paid the quote for case ${record.caseRef}. You can begin processing their Visa Support application.`,
+          description: `${record.clientSnapshot.fullName} paid the quote for case ${record.caseRef}. The client is now completing the traveller application details.`,
           category: "visa-lead",
-          isActionRequired: true,
+          isActionRequired: false,
           readAt: null,
           targetUrl: `/services/visaPartner/applications/${record.caseRef}`,
           createdAt: new Date(),
@@ -756,7 +995,7 @@ export const confirmNomadsCasePayment = async (req: Request, res: Response, next
     await syncCommissionForCase(record);
     return res.status(200).json({
       message: "Payment confirmed. Visa applications are ready.",
-      data: { ...record.toObject(), visaApplications },
+      data: { ...clientSafeCase(record), visaApplications },
     });
   } catch (error) {
     next(error);
@@ -794,8 +1033,21 @@ export const submitNomadsCaseDocument = async (req: Request, res: Response, next
         name: documentRequest.name,
       }),
     );
-    await record.save();
-    return res.status(200).json({ message: "Document uploaded successfully.", data: record.toObject() });
+    const partner = record.selectedPartnerId ? await Partner.findById(record.selectedPartnerId) : null;
+    if (partner) {
+      partner.notifications.push({
+        title: "Client uploaded a document",
+        description: `${documentRequest.name} is ready for review in case ${record.caseRef}.`,
+        category: "visa-lead",
+        isActionRequired: true,
+        readAt: null,
+        targetUrl: `/services/visaPartner/applications/${record.caseRef}`,
+        createdAt: new Date(),
+      });
+    }
+    await Promise.all([record.save(), partner?.save()]);
+    sendPartnerCaseEmail(record, "Client uploaded a document", "Document review", `${documentRequest.name} is ready for your review.`, true);
+    return res.status(200).json({ message: "Document uploaded successfully.", data: clientSafeCase(record) });
   } catch (error) {
     next(error);
   }
@@ -810,11 +1062,8 @@ export const listMyCases = async (req: AuthedRequest, res: Response, next: NextF
     const status = clean(req.query.status, 60);
     if (service && isService(service)) query.service = service;
     if (status && isStatus(status)) query.status = status;
-    const records = await PartnerServiceCase.find(query)
-      .select(PARTNER_PRIVATE_CLIENT_FIELDS)
-      .sort({ updatedAt: -1 })
-      .lean();
-    return res.status(200).json({ data: records });
+    const records = await PartnerServiceCase.find(query).sort({ updatedAt: -1 }).lean();
+    return res.status(200).json({ data: records.map(partnerSafeCase) });
   } catch (error) {
     next(error);
   }
@@ -882,6 +1131,12 @@ export const decideMyCase = async (req: AuthedRequest, res: Response, next: Next
       ),
     );
     await record.save();
+    sendClientCaseEmail(
+      record,
+      accepted ? "Your Visa Support partner accepted the request" : "Your selected partner declined the request",
+      accepted ? "Quote preparation" : "Choose another partner",
+      accepted ? "Your partner accepted the case and is preparing the service quote." : `Your partner could not take this request: ${reason}`,
+    );
     return res.status(200).json({
       message: accepted ? "Lead accepted." : "Lead declined.",
       data: partnerSafeCase(record),
@@ -913,6 +1168,7 @@ export const cancelMyCase = async (req: AuthedRequest, res: Response, next: Next
       timeline("case_cancelled", "partner", String(req.partnerId || ""), `Partner cancelled the case: ${reason}`, { reason }),
     );
     await record.save();
+    sendClientCaseEmail(record, "Your Visa Support case was cancelled", "Cancelled", `Your partner cancelled the case: ${reason}`);
     return res.status(200).json({ message: "Case cancelled.", data: partnerSafeCase(record) });
   } catch (error) {
     next(error);
@@ -934,7 +1190,7 @@ export const startNomadsVisaApplications = async (req: Request, res: Response, n
     const { existingCount, visaApplications } = await ensureVisaApplicationsForCase(record, "client", nomadUserId);
     return res.status(existingCount ? 200 : 201).json({
       message: existingCount ? "Visa application details are already available." : "Visa application details are ready.",
-      data: { ...record.toObject(), visaApplications: visaApplications.map(safeVisaApplicationForClient) },
+      data: { ...clientSafeCase(record), visaApplications: visaApplications.map(safeVisaApplicationForClient) },
       idempotent: existingCount > 0,
     });
   } catch (error) {
@@ -1001,7 +1257,7 @@ export const updateNomadsVisaApplicationIntake = async (req: Request, res: Respo
     const record = await findOwnedCase(application.caseRef, nomadUserId);
     if (!record) return res.status(404).json({ message: "Partner case not found." });
     const visaApplications = (await applicationsForCase(record.caseRef)).map(safeVisaApplicationForClient);
-    return res.status(200).json({ message: "Application draft saved.", data: { ...record.toObject(), visaApplications } });
+    return res.status(200).json({ message: "Application draft saved.", data: { ...clientSafeCase(record), visaApplications } });
   } catch (error) {
     if (error instanceof Error && /^Enter/.test(error.message)) return res.status(400).json({ message: error.message });
     next(error);
@@ -1047,11 +1303,29 @@ export const submitNomadsVisaApplicationIntake = async (req: Request, res: Respo
     const record = await findOwnedCase(application.caseRef, nomadUserId);
     if (!record) return res.status(404).json({ message: "Partner case not found." });
     record.status = "in_progress";
-    record.waitingOn = "partner";
+    const anotherClientFormIsPending = await VisaApplication.exists({
+      caseRef: application.caseRef,
+      _id: { $ne: application._id },
+      "clientIntake.status": { $ne: "submitted" },
+    });
+    record.waitingOn = anotherClientFormIsPending ? "client" : "partner";
     record.timeline.push(timeline("visa_application_intake_submitted", "client", nomadUserId, `${application.applicationRef}: client intake submitted for review.`, { applicationRef: application.applicationRef }));
-    await Promise.all([application.save(), record.save()]);
+    const partner = record.selectedPartnerId ? await Partner.findById(record.selectedPartnerId) : null;
+    if (partner) {
+      partner.notifications.push({
+        title: "Client application submitted",
+        description: `${record.clientSnapshot.fullName} submitted ${application.applicationRef} for review.`,
+        category: "visa-lead",
+        isActionRequired: true,
+        readAt: null,
+        targetUrl: `/services/visaPartner/applications/${record.caseRef}`,
+        createdAt: new Date(),
+      });
+    }
+    await Promise.all([application.save(), record.save(), partner?.save()]);
+    sendPartnerCaseEmail(record, "Client application submitted", "Action required", `${application.applicationRef} is ready for your review and document requirements.`, true);
     const visaApplications = (await applicationsForCase(record.caseRef)).map(safeVisaApplicationForClient);
-    return res.status(200).json({ message: "Application sent to your Visa Support partner.", data: { ...record.toObject(), visaApplications } });
+    return res.status(200).json({ message: "Application sent to your Visa Support partner.", data: { ...clientSafeCase(record), visaApplications } });
   } catch (error) {
     next(error);
   }
@@ -1074,15 +1348,15 @@ export const startMyVisaApplications = async (req: AuthedRequest, res: Response,
       return res.status(409).json({ message: "This case does not have an assigned partner." });
     }
 
-    const { existingCount, visaApplications } = await ensureVisaApplicationsForCase(
-      record,
-      "partner",
-      String(req.partnerId || ""),
-    );
-    return res.status(existingCount ? 200 : 201).json({
-      message: existingCount ? "Visa applications are already active." : "Visa applications started.",
+    const visaApplications = await VisaApplication.find({ caseRef: record.caseRef, partnerId: req.partnerId })
+      .sort({ applicantIndex: 1 });
+    if (!visaApplications.length) {
+      return res.status(409).json({ message: "The client has not opened their Visa application forms yet." });
+    }
+    return res.status(200).json({
+      message: "Visa applications are available for review.",
       data: { ...partnerSafeCase(record), visaApplications },
-      idempotent: existingCount > 0,
+      idempotent: true,
     });
   } catch (error) {
     next(error);
@@ -1098,9 +1372,15 @@ export const updateMyVisaApplication = async (req: AuthedRequest, res: Response,
     if (!sendDocumentRequests && !isVisaApplicationStatus(nextStatus)) {
       return res.status(400).json({ message: "Choose a valid Visa application status." });
     }
+    if (["applicantSnapshot", "passport", "travelPlan", "clientIntake"].some((field) => Object.hasOwn(req.body || {}, field))) {
+      return res.status(403).json({ message: "Client identity, passport, travel and consent details are read-only for partners." });
+    }
 
     const application = await VisaApplication.findOne({ applicationRef: reference, partnerId: req.partnerId });
     if (!application) return res.status(404).json({ message: "Visa application not found." });
+    if (sendDocumentRequests && !["submitted", "changes_requested"].includes(application.clientIntake?.status || "draft")) {
+      return res.status(409).json({ message: "The client must submit the application intake before eligibility documents can be requested." });
+    }
     const targetStatus: VisaApplicationStatus = sendDocumentRequests
       ? ["submitted", "under_review"].includes(application.status) ? "additional_documents_required" : "documents_pending"
       : nextStatus as VisaApplicationStatus;
@@ -1382,6 +1662,7 @@ export const postMyCaseProgress = async (req: AuthedRequest, res: Response, next
     record.status = "in_progress";
     record.timeline.push(timeline("progress_update", "partner", String(req.partnerId || ""), message));
     await record.save();
+    sendClientCaseEmail(record, "New Visa application update", "In progress", message);
     return res.status(200).json({ message: "Update posted.", data: partnerSafeCase(record) });
   } catch (error) {
     next(error);
@@ -1418,6 +1699,7 @@ export const completeMyCase = async (req: AuthedRequest, res: Response, next: Ne
       timeline("case_completed", "partner", String(req.partnerId || ""), message || "Visa Support service completed.", { message }),
     );
     await record.save();
+    sendClientCaseEmail(record, "Visa Support service completed", "Completed", message || "Your partner marked the Visa Support service as completed.");
     return res.status(200).json({ message: "Case marked completed.", data: partnerSafeCase(record) });
   } catch (error) {
     next(error);
@@ -1534,7 +1816,146 @@ export const submitMyCaseQuote = async (req: AuthedRequest, res: Response, next:
       }),
     );
     await record.save();
+    sendClientCaseEmail(
+      record,
+      "Your Visa Support quote is ready",
+      "Review quote",
+      `Your partner submitted quote version ${version} for ${currency} ${clientTotalAmount.toLocaleString()}. Review, negotiate, or accept and pay from your case page.`,
+    );
     return res.status(201).json({ message: "Quote sent to the client for review.", data: partnerSafeCase(record) });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const decideMyCaseNegotiation = async (req: AuthedRequest, res: Response, next: NextFunction) => {
+  try {
+    const decision = clean(req.body?.decision, 20).toLowerCase();
+    const amount = Number(req.body?.amount);
+    const message = clean(req.body?.message, 1000);
+    if (!["accepted", "countered", "declined"].includes(decision)) {
+      return res.status(400).json({ message: "Choose to accept, negotiate, or decline the client's counter-offer." });
+    }
+
+    const record = await PartnerServiceCase.findOne({
+      caseRef: routeParam(req.params.caseRef).toUpperCase(),
+      selectedPartnerId: req.partnerId,
+    });
+    if (!record) return res.status(404).json({ message: "Partner case not found." });
+    if (record.status !== "negotiating" || record.waitingOn !== "partner") {
+      return res.status(409).json({ message: "This case is not waiting for your negotiation response." });
+    }
+
+    const clientOffer = [...(record.negotiationOffers || [])]
+      .reverse()
+      .find((offer: any) => offer.proposedBy === "client" && offer.status === "pending");
+    const quote = record.quoteVersions.at(-1);
+    if (!clientOffer || !quote) {
+      return res.status(409).json({ message: "No active client counter-offer is available." });
+    }
+
+    if (decision === "accepted") {
+      const acceptedQuote = acceptNegotiatedOffer(record, clientOffer);
+      if (!acceptedQuote) {
+        return res.status(409).json({ message: "The counter-offer cannot be applied to this quote." });
+      }
+      record.timeline.push(
+        timeline(
+          "client_counter_accepted",
+          "partner",
+          String(req.partnerId || ""),
+          `Partner accepted the client's ${quote.currency} ${clientOffer.amount.toLocaleString()} counter-offer.`,
+          { round: clientOffer.round, amount: clientOffer.amount, version: acceptedQuote.version },
+        ),
+      );
+      await record.save();
+      sendClientCaseEmail(record, "Your counter-offer was accepted", "Ready for payment", `Your partner accepted the ${quote.currency} ${clientOffer.amount.toLocaleString()} professional service fee. You can now complete payment.`);
+      return res.status(200).json({
+        message: "Counter-offer accepted. The client can now pay the agreed amount.",
+        data: partnerSafeCase(record),
+      });
+    }
+
+    if (decision === "countered") {
+      const lowerBound = Number(clientOffer.amount);
+      const upperBound = Number(clientOffer.respondingToAmount);
+      if (!Number.isFinite(amount) || amount <= lowerBound || amount >= upperBound) {
+        return res.status(400).json({
+          message: `Your revised offer must be more than ${quote.currency} ${lowerBound.toLocaleString()} and less than ${quote.currency} ${upperBound.toLocaleString()}.`,
+        });
+      }
+      if (!quoteTotalsForServiceFee(quote, amount)) {
+        return res.status(400).json({ message: "This revised amount cannot cover the fixed fees in the quote." });
+      }
+
+      clientOffer.status = "superseded";
+      clientOffer.resolvedAt = new Date();
+      const round = record.negotiationOffers.length + 1;
+      record.negotiationOffers.push({
+        round,
+        amount: money(amount),
+        currency: quote.currency,
+        proposedBy: "partner",
+        proposedById: String(req.partnerId || ""),
+        respondingToAmount: lowerBound,
+        message,
+        status: "pending",
+        createdAt: new Date(),
+        resolvedAt: null,
+      });
+      record.status = "negotiating";
+      record.waitingOn = "client";
+      record.quoteDueAt = null;
+      record.timeline.push(
+        timeline(
+          "partner_counter_offer",
+          "partner",
+          String(req.partnerId || ""),
+          `Partner proposed ${quote.currency} ${money(amount).toLocaleString()} as the professional service fee.`,
+          { round, amount: money(amount), clientAmount: lowerBound, message },
+        ),
+      );
+      await record.save();
+      sendClientCaseEmail(record, "Partner sent a revised offer", "Review revised offer", `Your partner proposed ${quote.currency} ${money(amount).toLocaleString()} as the professional service fee.`);
+      return res.status(200).json({
+        message: "Your revised offer was sent to the client.",
+        data: partnerSafeCase(record),
+      });
+    }
+
+    clientOffer.status = "declined";
+    clientOffer.resolvedAt = new Date();
+    const round = record.negotiationOffers.length + 1;
+    record.negotiationOffers.push({
+      round,
+      amount: Number(clientOffer.respondingToAmount),
+      currency: quote.currency,
+      proposedBy: "partner",
+      proposedById: String(req.partnerId || ""),
+      respondingToAmount: Number(clientOffer.amount),
+      message: message || "The partner could not accept the counter-offer.",
+      status: "pending",
+      createdAt: new Date(),
+      resolvedAt: null,
+    });
+    record.status = "quote_received";
+    record.waitingOn = "client";
+    record.quoteDueAt = null;
+    record.timeline.push(
+      timeline(
+        "client_counter_declined",
+        "partner",
+        String(req.partnerId || ""),
+        `Partner declined the client's counter-offer. ${quote.currency} ${Number(clientOffer.respondingToAmount).toLocaleString()} remains available for the client to accept.`,
+        { round, declinedAmount: clientOffer.amount, availableAmount: clientOffer.respondingToAmount, message },
+      ),
+    );
+    await record.save();
+    sendClientCaseEmail(record, "Partner declined your counter-offer", "Review previous quote", `Your partner could not accept the counter-offer. Their previous ${quote.currency} ${Number(clientOffer.respondingToAmount).toLocaleString()} service fee remains available.`);
+    return res.status(200).json({
+      message: "Counter-offer declined. The client can still accept your previous amount or decline the quote.",
+      data: partnerSafeCase(record),
+    });
   } catch (error) {
     next(error);
   }
@@ -1593,6 +2014,7 @@ export const requestMyCaseDocuments = async (req: AuthedRequest, res: Response, 
       }),
     );
     await record.save();
+    sendClientCaseEmail(record, "Your partner requested documents", "Action required", `Please upload: ${additions.map((item: any) => item.name).join(", ")}.`);
     return res.status(201).json({ message: "Document request sent to the client.", data: partnerSafeCase(record) });
   } catch (error) {
     next(error);
@@ -1639,7 +2061,142 @@ export const reviewMyCaseDocument = async (req: AuthedRequest, res: Response, ne
       ),
     );
     await record.save();
+    sendClientCaseEmail(
+      record,
+      action === "approve" ? "Document approved" : "Document needs to be uploaded again",
+      action === "approve" ? "Approved" : "Action required",
+      action === "approve" ? `${documentRequest.name} was approved.` : `${documentRequest.name} needs another upload: ${reviewNote}`,
+    );
     return res.status(200).json({ message: action === "approve" ? "Document approved." : "Re-upload requested.", data: partnerSafeCase(record) });
+  } catch (error) {
+    next(error);
+  }
+};
+
+const refreshPartnerRating = async (partnerId: mongoose.Types.ObjectId) => {
+  const [summary] = await PartnerServiceCase.aggregate([
+    { $match: { selectedPartnerId: partnerId, "serviceReview.rating": { $gte: 1, $lte: 5 } } },
+    { $group: { _id: "$selectedPartnerId", average: { $avg: "$serviceReview.rating" }, count: { $sum: 1 } } },
+  ]);
+  await Partner.findByIdAndUpdate(partnerId, {
+    rating: summary ? Number(Number(summary.average).toFixed(2)) : null,
+    ratingCount: Number(summary?.count || 0),
+  });
+};
+
+export const submitNomadsCaseReview = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const nomadUserId = clean(req.body?.nomadUserId, 120);
+    const rating = Number(req.body?.rating);
+    const review = clean(req.body?.review, 1500);
+    if (!nomadUserId) return res.status(400).json({ message: "Nomads user is required." });
+    if (!Number.isInteger(rating) || rating < 1 || rating > 5) {
+      return res.status(400).json({ message: "Choose a rating from 1 to 5 stars." });
+    }
+    if (review.length < 10) {
+      return res.status(400).json({ message: "Share at least 10 characters about your experience." });
+    }
+
+    const record = await findOwnedCase(routeParam(req.params.caseRef), nomadUserId);
+    if (!record) return res.status(404).json({ message: "Partner case not found." });
+    if (record.status !== "completed" || !record.selectedPartnerId) {
+      return res.status(409).json({ message: "A review can be submitted after the service is completed." });
+    }
+
+    const now = new Date();
+    const isUpdate = Boolean(record.serviceReview);
+    record.serviceReview = {
+      rating,
+      review,
+      submittedByUserId: nomadUserId,
+      submittedAt: record.serviceReview?.submittedAt || now,
+      updatedAt: now,
+    };
+    record.timeline.push(
+      timeline(
+        isUpdate ? "service_review_updated" : "service_review_submitted",
+        "client",
+        nomadUserId,
+        `${rating}-star service review ${isUpdate ? "updated" : "submitted"}.`,
+        { rating },
+      ),
+    );
+    await record.save();
+    await refreshPartnerRating(record.selectedPartnerId);
+
+    const partner = await Partner.findById(record.selectedPartnerId);
+    if (partner) {
+      partner.notifications.push({
+        title: isUpdate ? "Client updated a review" : "New client review",
+        description: `${record.clientSnapshot.fullName} rated case ${record.caseRef} ${rating} out of 5 stars.`,
+        category: "review",
+        isActionRequired: false,
+        readAt: null,
+        targetUrl: "/reviews-ratings",
+        createdAt: now,
+      });
+      await partner.save();
+    }
+    sendPartnerCaseEmail(
+      record,
+      isUpdate ? "A client updated their WONO review" : "You received a new WONO review",
+      `${rating} out of 5 stars`,
+      review,
+      false,
+    );
+    sendClientCaseEmail(
+      record,
+      isUpdate ? "Your WONO review was updated" : "Thanks for reviewing your partner",
+      `${rating} out of 5 stars`,
+      "Your feedback is now attached to this completed case and visible to the partner and WONO team.",
+    );
+
+    return res.status(isUpdate ? 200 : 201).json({
+      message: isUpdate ? "Your review was updated." : "Thank you. Your review was shared with the partner.",
+      data: clientSafeCase(record),
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+const reviewRow = (record: any) => ({
+  id: String(record._id),
+  caseRef: record.caseRef,
+  service: record.service,
+  partnerId: String(record.selectedPartnerId?._id || record.selectedPartnerId || ""),
+  partnerName: record.partnerSnapshot?.companyName || record.partnerSnapshot?.fullName || "Partner",
+  clientName: record.clientSnapshot?.fullName || "Client",
+  destination: [record.requestDetails?.destinationCountry, record.requestDetails?.destinationState].filter(Boolean).join(", "),
+  rating: record.serviceReview?.rating,
+  review: record.serviceReview?.review || "",
+  submittedAt: record.serviceReview?.submittedAt,
+  updatedAt: record.serviceReview?.updatedAt,
+});
+
+export const listMyReviews = async (req: AuthedRequest, res: Response, next: NextFunction) => {
+  try {
+    const records = await PartnerServiceCase.find({
+      selectedPartnerId: req.partnerId,
+      "serviceReview.rating": { $exists: true },
+    }).sort({ "serviceReview.updatedAt": -1 }).lean();
+    const rows = records.map(reviewRow);
+    const averageRating = rows.length
+      ? Number((rows.reduce((total, row) => total + Number(row.rating || 0), 0) / rows.length).toFixed(2))
+      : null;
+    return res.status(200).json({ data: { averageRating, totalReviews: rows.length, reviews: rows } });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const listReviewsAdmin = async (_req: Request, res: Response, next: NextFunction) => {
+  try {
+    const records = await PartnerServiceCase.find({ "serviceReview.rating": { $exists: true } })
+      .populate("selectedPartnerId", "fullName email rating ratingCount isActive")
+      .sort({ "serviceReview.updatedAt": -1 })
+      .lean();
+    return res.status(200).json({ data: records.map(reviewRow) });
   } catch (error) {
     next(error);
   }

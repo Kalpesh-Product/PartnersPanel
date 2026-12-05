@@ -2,10 +2,12 @@ import type { Request, Response, NextFunction } from "express";
 import FollowUp from "../models/FollowUp.js";
 import Partner from "../models/Partner.js";
 import { isPartnerService } from "../constants/partnerServices.js";
+import { reconcileCaseFollowUps } from "../utils/followUpLedger.js";
 
 // GET /api/admin/follow-ups
 export const listFollowUps = async (_req: Request, res: Response, next: NextFunction) => {
   try {
+    await reconcileCaseFollowUps();
     const followUps = await FollowUp.find()
       .populate("partnerId", "fullName email")
       .sort({ dueAt: 1 })

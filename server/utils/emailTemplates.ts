@@ -173,6 +173,39 @@ export const buildVisaApplicationUpdateEmail = (params: {
   text: `Hi ${params.clientName || "there"},\n\n${params.message}\n\nCase: ${params.caseRef} · Application: ${params.applicationRef} · Status: ${params.statusLabel}\n\nView your case: ${params.caseUrl}`,
 });
 
+export const buildPartnerCaseStatusEmail = (params: {
+  recipientName: string;
+  headline: string;
+  preview: string;
+  message: string;
+  caseRef: string;
+  statusLabel: string;
+  caseUrl: string;
+  ctaLabel?: string;
+}) => ({
+  subject: `${params.headline} — ${params.caseRef}`,
+  html: shell(
+    params.headline,
+    params.preview,
+    `
+      <tr><td style="padding:28px 32px 0;font-size:14px;line-height:1.65;color:#344054;">
+        <p style="margin:0 0 18px;">Hi <b>${escapeHtml(params.recipientName || "there")}</b>,</p>
+        <p style="margin:0;">${escapeHtml(params.message)}</p>
+      </td></tr>
+      <tr><td style="padding:28px 32px 4px;">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="font-size:14px;color:#344054;">
+          ${detailRow("Case", params.caseRef, true)}
+          ${detailRow("Status", params.statusLabel)}
+        </table>
+      </td></tr>
+      <tr><td style="padding:28px 32px 4px;text-align:center;">
+        <a href="${params.caseUrl}" style="display:inline-block;background:#0BA9EF;color:#fff;padding:13px 32px;border-radius:8px;text-decoration:none;font-size:14px;font-weight:600;">${escapeHtml(params.ctaLabel || "View Case")}</a>
+      </td></tr>
+    `,
+  ),
+  text: `Hi ${params.recipientName || "there"},\n\n${params.message}\n\nCase: ${params.caseRef} · Status: ${params.statusLabel}\n\n${params.ctaLabel || "View case"}: ${params.caseUrl}`,
+});
+
 export const buildOtpEmail = (params: { fullName: string; code: string; expiryMinutes: number }) => ({
   subject: "Verify Your WONO Partners Account",
   html: shell(

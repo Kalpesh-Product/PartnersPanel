@@ -66,6 +66,7 @@ export interface IPartner extends mongoose.Document {
   stripeCustomerId: string;
   stripeSubscriptionId: string;
   rating: number | null;
+  ratingCount: number;
   responseTimeMinutes: number | null;
   leadsClosed: number;
   // Copied from the invite at registration — the agreement WONO staff attached
@@ -158,6 +159,7 @@ const partnerSchema = new Schema<IPartner>(
     stripeCustomerId: { type: String, trim: true, default: "" },
     stripeSubscriptionId: { type: String, trim: true, default: "" },
     rating: { type: Number, min: 0, max: 5, default: null },
+    ratingCount: { type: Number, min: 0, default: 0 },
     responseTimeMinutes: { type: Number, min: 0, default: null },
     leadsClosed: { type: Number, default: 0 },
     agreementDocument: { type: setupDocumentSchema, default: null },

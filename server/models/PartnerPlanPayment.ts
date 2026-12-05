@@ -10,6 +10,11 @@ export interface IPartnerPlanPayment extends mongoose.Document {
   stripeCheckoutSessionId: string;
   stripeCustomerId: string;
   stripeSubscriptionId: string;
+  stripeInvoiceId: string;
+  hostedInvoiceUrl: string;
+  invoicePdfUrl: string;
+  periodStart: Date | null;
+  periodEnd: Date | null;
   paidAt: Date | null;
 }
 
@@ -24,6 +29,11 @@ const partnerPlanPaymentSchema = new Schema<IPartnerPlanPayment>(
     stripeCheckoutSessionId: { type: String, trim: true, required: true, unique: true },
     stripeCustomerId: { type: String, trim: true, default: "" },
     stripeSubscriptionId: { type: String, trim: true, default: "" },
+    stripeInvoiceId: { type: String, trim: true, default: "" },
+    hostedInvoiceUrl: { type: String, trim: true, default: "" },
+    invoicePdfUrl: { type: String, trim: true, default: "" },
+    periodStart: { type: Date, default: null },
+    periodEnd: { type: Date, default: null },
     paidAt: { type: Date, default: null },
   },
   { timestamps: true },

@@ -81,6 +81,8 @@ export const trailFor = (pathname: string, hash = ""): BreadcrumbItem[] => {
     ];
   }
   if (pathname.startsWith("/customer-support")) return [{ label: "Customer Support" }];
+  if (pathname.startsWith("/reviews-ratings/all")) return [{ label: "Reviews & Ratings", to: "/reviews-ratings" }, { label: "All Reviews" }];
+  if (pathname.startsWith("/reviews-ratings")) return [{ label: "Reviews & Ratings" }];
   if (pathname.startsWith("/profile/company-details")) {
     return [{ label: "Profile", to: "/profile/my-profile" }, { label: "Company Details" }];
   }
@@ -91,6 +93,7 @@ export const trailFor = (pathname: string, hash = ""): BreadcrumbItem[] => {
     return [{ label: "Profile", to: "/profile/my-profile" }, { label: "Change Password" }];
   }
   if (pathname.startsWith("/profile")) return [{ label: "Profile" }];
+  if (pathname.startsWith("/plan-billing")) return [{ label: "Plan & Billing" }];
   if (pathname.startsWith("/create-account")) return [{ label: "Create Account" }];
   return [{ label: "Dashboard" }];
 };

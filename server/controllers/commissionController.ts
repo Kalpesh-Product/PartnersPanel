@@ -3,7 +3,7 @@ import Commission from "../models/Commission.js";
 import Partner from "../models/Partner.js";
 import { isPartnerService } from "../constants/partnerServices.js";
 import type { AuthedRequest } from "../middlewares/verifyJwt.js";
-import { reconcilePartnerVisaCommissions } from "../utils/commissionLedger.js";
+import { reconcileAllVisaCommissions, reconcilePartnerVisaCommissions } from "../utils/commissionLedger.js";
 
 export const listMyCommissions = async (req: AuthedRequest, res: Response, next: NextFunction) => {
   try {
@@ -24,6 +24,7 @@ export const listMyCommissions = async (req: AuthedRequest, res: Response, next:
 // GET /api/admin/commissions
 export const listCommissions = async (_req: Request, res: Response, next: NextFunction) => {
   try {
+    await reconcileAllVisaCommissions();
     const commissions = await Commission.find()
       .populate("partnerId", "fullName email")
       .sort({ createdAt: -1 })

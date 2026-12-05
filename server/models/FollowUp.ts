@@ -4,6 +4,7 @@ import { PARTNER_SERVICES, type PartnerService } from "../constants/partnerServi
 // Admin-logged follow-up: Master Panel staff record who still owes a
 // response (client or partner) on a lead, and clear it once resolved.
 export interface IFollowUp extends mongoose.Document {
+  sourceKey?: string;
   partnerId: mongoose.Types.ObjectId;
   service: PartnerService;
   leadRefCode: string;
@@ -18,6 +19,7 @@ export interface IFollowUp extends mongoose.Document {
 
 const followUpSchema = new Schema<IFollowUp>(
   {
+    sourceKey: { type: String, trim: true, unique: true, sparse: true },
     partnerId: { type: Schema.Types.ObjectId, ref: "Partner", required: true },
     service: { type: String, enum: PARTNER_SERVICES, required: true },
     leadRefCode: { type: String, trim: true, default: "" },

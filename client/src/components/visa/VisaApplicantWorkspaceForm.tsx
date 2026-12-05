@@ -47,8 +47,8 @@ const DOCUMENT_STATUS_LABELS: Record<VisaDocumentStatus, string> = {
 };
 
 const tabs = [
-  { id: "identity", label: "Applicant & passport", icon: UserRound },
-  { id: "travel", label: "Trip & visa", icon: CalendarClock },
+  { id: "identity", label: "Client identity", icon: UserRound },
+  { id: "travel", label: "Client travel details", icon: CalendarClock },
   { id: "documents", label: "Documents", icon: FileText },
   { id: "submission", label: "Submission", icon: ClipboardCheck },
   { id: "updates", label: "Notes & update", icon: MessageSquareText },
@@ -230,8 +230,20 @@ const VisaApplicantWorkspaceForm = ({ application, nextStatuses, saving, onSave 
 
   const submit = async (sendDocumentRequests = false) => {
     await onSave({
-      ...draft,
+      status: draft.status,
+      note: draft.note,
+      applicationMethod: draft.applicationMethod,
+      formStatus: draft.formStatus,
+      externalReference: draft.externalReference,
+      embassyName: draft.embassyName,
+      appointmentLocation: draft.appointmentLocation,
+      appointmentAt: draft.appointmentAt,
       governmentFee: { ...draft.governmentFee, amount: Number(draft.governmentFee.amount) || 0 },
+      biometrics: draft.biometrics,
+      interview: draft.interview,
+      passportReturnStatus: draft.passportReturnStatus,
+      documentChecklist: draft.documentChecklist,
+      internalNotes: draft.internalNotes,
       sendDocumentRequests,
     });
   };
@@ -283,8 +295,8 @@ const VisaApplicantWorkspaceForm = ({ application, nextStatuses, saving, onSave 
 
       <div className="p-5">
         {activeTab === "identity" ? (
-          <div>
-            <div className="mb-4"><h3 className="text-[12px] text-slate-800">Applicant identity</h3><p className="mt-1 text-[10px] text-slate-500">Enter names exactly as shown on the travel document.</p></div>
+          <fieldset disabled>
+            <div className="mb-4"><h3 className="text-[12px] text-slate-800">Client-submitted identity</h3><p className="mt-1 text-[10px] text-slate-500">Review these details against the uploaded passport. Only the client can change personal and passport information.</p></div>
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
               <label className={labelClass}>Full name *<input value={draft.applicantSnapshot.fullName} onChange={(event) => setDraft({ ...draft, applicantSnapshot: { ...draft.applicantSnapshot, fullName: event.target.value } })} className={fieldClass} /></label>
               <label className={labelClass}>Date of birth *<input type="date" value={draft.applicantSnapshot.dateOfBirth} onChange={(event) => setDraft({ ...draft, applicantSnapshot: { ...draft.applicantSnapshot, dateOfBirth: event.target.value } })} className={fieldClass} /></label>
@@ -301,12 +313,12 @@ const VisaApplicantWorkspaceForm = ({ application, nextStatuses, saving, onSave 
               <label className={labelClass}>Issue date<input type="date" value={draft.passport.issueDate} onChange={(event) => setDraft({ ...draft, passport: { ...draft.passport, issueDate: event.target.value } })} className={fieldClass} /></label>
               <label className={labelClass}>Expiry date *<input type="date" value={draft.passport.expiryDate} onChange={(event) => setDraft({ ...draft, passport: { ...draft.passport, expiryDate: event.target.value } })} className={fieldClass} /></label>
             </div>
-          </div>
+          </fieldset>
         ) : null}
 
         {activeTab === "travel" ? (
-          <div>
-            <div className="mb-4"><h3 className="text-[12px] text-slate-800">Trip and visa plan</h3><p className="mt-1 text-[10px] text-slate-500">Keep this aligned with the application form, itinerary, funding and sponsor evidence.</p></div>
+          <fieldset disabled>
+            <div className="mb-4"><h3 className="text-[12px] text-slate-800">Client-submitted trip details</h3><p className="mt-1 text-[10px] text-slate-500">Use these details to determine document requirements and prepare the official application. Request corrections from the client when needed.</p></div>
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
               <label className={labelClass}>Purpose of travel<textarea value={draft.travelPlan.purposeOfTravel} onChange={(event) => setDraft({ ...draft, travelPlan: { ...draft.travelPlan, purposeOfTravel: event.target.value } })} className={`${fieldClass} h-24 py-3 normal-case tracking-normal lg:col-span-1`} /></label>
               <label className={labelClass}>Intended arrival<input type="date" value={draft.travelPlan.intendedArrival} onChange={(event) => setDraft({ ...draft, travelPlan: { ...draft.travelPlan, intendedArrival: event.target.value } })} className={fieldClass} /></label>
@@ -316,7 +328,7 @@ const VisaApplicantWorkspaceForm = ({ application, nextStatuses, saving, onSave 
               <label className={labelClass}>Sponsor name<input value={draft.travelPlan.sponsorName} onChange={(event) => setDraft({ ...draft, travelPlan: { ...draft.travelPlan, sponsorName: event.target.value } })} className={fieldClass} /></label>
               <label className={`${labelClass} md:col-span-2 lg:col-span-3`}>Destination address<input value={draft.travelPlan.destinationAddress} onChange={(event) => setDraft({ ...draft, travelPlan: { ...draft.travelPlan, destinationAddress: event.target.value } })} className={fieldClass} /></label>
             </div>
-          </div>
+          </fieldset>
         ) : null}
 
         {activeTab === "documents" ? (

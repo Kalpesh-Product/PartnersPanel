@@ -6,10 +6,12 @@ import {
   ChevronDown,
   ChevronUp,
   ClipboardList,
+  CreditCard,
   Headphones,
   LayoutDashboard,
   LogOut,
   Search,
+  Star,
   TicketCheck,
   User,
   UsersRound,
@@ -224,7 +226,11 @@ const Sidebar = ({ services, activeItem, onProfile, onSignOut, onCloseDrawer }: 
   const resolvedActiveItem = activeItem || (
     location.pathname.startsWith("/profile")
       ? "profile"
-      : location.pathname.startsWith("/customer-support")
+      : location.pathname.startsWith("/plan-billing")
+        ? "billing"
+        : location.pathname.startsWith("/reviews-ratings")
+          ? "reviews"
+        : location.pathname.startsWith("/customer-support")
         ? "support"
         : activeService
           ? routeServiceModule || activeServiceModule
@@ -238,6 +244,7 @@ const Sidebar = ({ services, activeItem, onProfile, onSignOut, onCloseDrawer }: 
   const commonItems = [
     { key: "dashboard", label: "Dashboard", icon: LayoutDashboard, route: "/dashboard" },
     { key: "support", label: "Customer Support", icon: Headphones, route: "/customer-support" },
+    { key: "reviews", label: "Reviews & Ratings", icon: Star, route: "/reviews-ratings" },
   ].filter((item) => matches(item.label));
 
   const serviceGroups = services
@@ -400,6 +407,7 @@ const Sidebar = ({ services, activeItem, onProfile, onSignOut, onCloseDrawer }: 
         <div className="px-4 pt-2">
           <div className="space-y-1 border-t border-black/10 pt-2">
             <NavItem label="Profile" icon={User} active={resolvedActiveItem === "profile"} collapsed={collapsed} onClick={() => { onProfile(); closeDrawer(); }} />
+            <NavItem label="Plan & Billing" icon={CreditCard} active={resolvedActiveItem === "billing"} collapsed={collapsed} onClick={() => { navigate("/plan-billing"); closeDrawer(); }} />
             <NavItem label="Sign Out" icon={LogOut} red collapsed={collapsed} onClick={() => { onSignOut(); closeDrawer(); }} />
           </div>
         </div>

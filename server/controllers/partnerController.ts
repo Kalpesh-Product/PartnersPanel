@@ -48,7 +48,10 @@ export const getMe = async (req: AuthedRequest, res: Response, next: NextFunctio
   try {
     const partner = await Partner.findById(req.partnerId).select("-password -refreshToken").lean();
     if (!partner) return res.status(404).json({ message: "Partner not found." });
-    return res.status(200).json({ data: partner });
+    const notifications = [...(partner.notifications || [])].sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
+    );
+    return res.status(200).json({ data: { ...partner, notifications } });
   } catch (error) {
     next(error);
   }

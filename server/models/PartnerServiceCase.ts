@@ -54,9 +54,22 @@ export interface IPartnerCaseQuoteVersion {
   expectedTimeline: string;
   paymentTerms: string;
   status: "submitted" | "accepted" | "declined" | "superseded";
-  createdBy: "partner" | "master";
+  createdBy: "client" | "partner" | "master";
   createdById: string;
   createdAt: Date;
+}
+
+export interface IPartnerCaseNegotiationOffer {
+  round: number;
+  amount: number;
+  currency: string;
+  proposedBy: "client" | "partner";
+  proposedById: string;
+  respondingToAmount: number;
+  message: string;
+  status: "pending" | "accepted" | "declined" | "superseded";
+  createdAt: Date;
+  resolvedAt: Date | null;
 }
 
 export interface IPartnerCaseAssignment {
@@ -112,6 +125,15 @@ export interface IPartnerServiceCase extends mongoose.Document {
     fullName: string;
     companyName: string;
     email: string;
+    contactCode: string;
+    contactNumber: string;
+  } | null;
+  serviceReview: {
+    rating: number;
+    review: string;
+    submittedByUserId: string;
+    submittedAt: Date;
+    updatedAt: Date;
   } | null;
   status: PartnerCaseStatus;
   waitingOn: PartnerCaseWaitingOn;
@@ -124,6 +146,7 @@ export interface IPartnerServiceCase extends mongoose.Document {
   quoteDueAt: Date | null;
   partnerAssignments: IPartnerCaseAssignment[];
   quoteVersions: IPartnerCaseQuoteVersion[];
+  negotiationOffers: IPartnerCaseNegotiationOffer[];
   acceptedQuoteVersionId: mongoose.Types.ObjectId | null;
   documentRequests: IPartnerCaseDocumentRequest[];
   timeline: IPartnerCaseTimelineEvent[];
@@ -163,9 +186,36 @@ const quoteVersionSchema = new Schema<IPartnerCaseQuoteVersion>(
       enum: ["submitted", "accepted", "declined", "superseded"],
       default: "submitted",
     },
-    createdBy: { type: String, enum: ["partner", "master"], required: true },
+    createdBy: { type: String, enum: ["client", "partner", "master"], required: true },
     createdById: { type: String, trim: true, required: true },
     createdAt: { type: Date, default: () => new Date() },
+  },
+  { _id: true },
+);
+
+const negotiationOfferSchema = new Schema<IPartnerCaseNegotiationOffer>(
+  {
+    round: { type: Number, min: 1, required: true },
+    amount: { type: Number, min: 0.01, required: true },
+    currency: {
+      type: String,
+      trim: true,
+      uppercase: true,
+      minlength: 3,
+      maxlength: 3,
+      required: true,
+    },
+    proposedBy: { type: String, enum: ["client", "partner"], required: true },
+    proposedById: { type: String, trim: true, required: true },
+    respondingToAmount: { type: Number, min: 0.01, required: true },
+    message: { type: String, trim: true, default: "" },
+    status: {
+      type: String,
+      enum: ["pending", "accepted", "declined", "superseded"],
+      default: "pending",
+    },
+    createdAt: { type: Date, default: () => new Date() },
+    resolvedAt: { type: Date, default: null },
   },
   { _id: true },
 );
@@ -247,6 +297,19 @@ const partnerServiceCaseSchema = new Schema<IPartnerServiceCase>(
         fullName: { type: String, trim: true, default: "" },
         companyName: { type: String, trim: true, default: "" },
         email: { type: String, trim: true, lowercase: true, default: "" },
+        contactCode: { type: String, trim: true, default: "" },
+        contactNumber: { type: String, trim: true, default: "" },
+      },
+      default: null,
+      _id: false,
+    },
+    serviceReview: {
+      type: {
+        rating: { type: Number, min: 1, max: 5, required: true },
+        review: { type: String, trim: true, maxlength: 1500, default: "" },
+        submittedByUserId: { type: String, trim: true, required: true },
+        submittedAt: { type: Date, required: true },
+        updatedAt: { type: Date, required: true },
       },
       default: null,
       _id: false,
@@ -270,6 +333,7 @@ const partnerServiceCaseSchema = new Schema<IPartnerServiceCase>(
     quoteDueAt: { type: Date, default: null, index: true },
     partnerAssignments: { type: [partnerAssignmentSchema], default: [] },
     quoteVersions: { type: [quoteVersionSchema], default: [] },
+    negotiationOffers: { type: [negotiationOfferSchema], default: [] },
     acceptedQuoteVersionId: { type: Schema.Types.ObjectId, default: null },
     documentRequests: { type: [documentRequestSchema], default: [] },
     timeline: { type: [timelineEventSchema], default: [] },

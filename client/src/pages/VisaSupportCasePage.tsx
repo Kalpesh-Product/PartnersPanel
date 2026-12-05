@@ -78,6 +78,10 @@ const VisaSupportCasePage = () => {
   const [cancelling, setCancelling] = useState(false);
   const [cancelReason, setCancelReason] = useState("");
   const [submittingCancel, setSubmittingCancel] = useState(false);
+  const [negotiationDecision, setNegotiationDecision] = useState("");
+  const [showRevisedOffer, setShowRevisedOffer] = useState(false);
+  const [revisedAmount, setRevisedAmount] = useState("");
+  const [negotiationMessage, setNegotiationMessage] = useState("");
 
   useEffect(() => {
     let active = true;
@@ -94,14 +98,20 @@ const VisaSupportCasePage = () => {
     return () => { active = false; };
   }, [caseRef]);
 
-  useEffect(() => {
-    if (record && ["payment_confirmed", "in_progress", "completed"].includes(record.status)) {
-      navigate(`/services/visaPartner/applications/${record.caseRef}`, { replace: true });
-    }
-  }, [navigate, record]);
-
   const currentStep = record ? statusStep(record.status) : 0;
   const latestQuote = record?.quoteVersions?.at(-1);
+  const activeClientOffer = useMemo(
+    () => [...(record?.negotiationOffers || [])]
+      .reverse()
+      .find((offer) => offer.proposedBy === "client" && offer.status === "pending"),
+    [record?.negotiationOffers],
+  );
+  const activePartnerOffer = useMemo(
+    () => [...(record?.negotiationOffers || [])]
+      .reverse()
+      .find((offer) => offer.proposedBy === "partner" && offer.status === "pending"),
+    [record?.negotiationOffers],
+  );
   const timeline = useMemo(
     () => [...(record?.timeline || [])].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()),
     [record?.timeline],
@@ -134,6 +144,41 @@ const VisaSupportCasePage = () => {
     }
   };
 
+  const decideNegotiation = async (decision: "accepted" | "countered" | "declined") => {
+    if (!record || !activeClientOffer) return;
+    const amount = Number(revisedAmount);
+    const lowerBound = Number(activeClientOffer.amount);
+    const upperBound = Number(activeClientOffer.respondingToAmount);
+    if (decision === "countered" && (!Number.isFinite(amount) || amount <= lowerBound || amount >= upperBound)) {
+      toast.error(`Enter an amount above ${activeClientOffer.currency} ${lowerBound.toLocaleString()} and below ${activeClientOffer.currency} ${upperBound.toLocaleString()}.`);
+      return;
+    }
+
+    setNegotiationDecision(decision);
+    try {
+      const { data } = await api.post(`/partners/me/cases/${record.caseRef}/negotiation-decision`, {
+        decision,
+        amount: decision === "countered" ? amount : undefined,
+        message: negotiationMessage.trim(),
+      });
+      applyCaseResult(data.data);
+      setShowRevisedOffer(false);
+      setRevisedAmount("");
+      setNegotiationMessage("");
+      toast.success(
+        decision === "accepted"
+          ? "Counter-offer accepted. The client can now pay."
+          : decision === "countered"
+            ? "Revised offer sent to the client."
+            : "Counter-offer declined. Your previous amount remains available to the client.",
+      );
+    } catch (error) {
+      toast.error(getErrorMessage(error, "Could not update this negotiation."));
+    } finally {
+      setNegotiationDecision("");
+    }
+  };
+
   if (loading) {
     return <div className="flex min-h-[420px] items-center justify-center text-[11px] text-slate-500">Loading Visa Support case...</div>;
   }
@@ -147,8 +192,10 @@ const VisaSupportCasePage = () => {
     ? `Prepare and send the commercial quote${record.quoteDueAt ? ` before ${formatDateTime(record.quoteDueAt)}` : ""}.`
     : record.status === "quote_received"
       ? "The quote is with the client. Wait for their approval, revision request, or decline response."
-      : record.status === "negotiating"
-        ? `Review the client response and submit a revised quote${record.quoteDueAt ? ` before ${formatDateTime(record.quoteDueAt)}` : ""}.`
+      : record.status === "negotiating" && record.waitingOn === "partner"
+        ? `Review the client's counter-offer and accept, revise, or decline it${record.quoteDueAt ? ` before ${formatDateTime(record.quoteDueAt)}` : ""}.`
+        : record.status === "negotiating"
+          ? "Your revised offer is with the client. They can accept and pay, counter again, or decline."
         : record.status === "quote_response_expired"
           ? "The quote submission window expired. The client may now choose another partner."
           : record.status === "payment_pending"
@@ -196,14 +243,89 @@ const VisaSupportCasePage = () => {
 
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_330px]">
         <div className="space-y-4">
-          {record.status === "accepted_awaiting_quote" || record.status === "negotiating" ? (
+          {record.status === "negotiating" && record.waitingOn === "partner" && activeClientOffer ? (
+            <Panel title="Client Counter-offer" subtitle="Choose one response. Accepting creates the payable quote; revising must stay between the client's offer and your previous amount.">
+              <div className="p-5">
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div className="rounded-lg border border-blue-200 bg-blue-50 p-4">
+                    <p className="text-[9px] uppercase tracking-[0.08em] text-blue-600">Client offer</p>
+                    <p className="mt-1 text-xl text-[#1E3D73]">{activeClientOffer.currency} {activeClientOffer.amount.toLocaleString()}</p>
+                    {activeClientOffer.message ? <p className="mt-2 text-[10px] leading-4 text-slate-600">{activeClientOffer.message}</p> : null}
+                  </div>
+                  <div className="rounded-lg border border-slate-200 bg-slate-50 p-4">
+                    <p className="text-[9px] uppercase tracking-[0.08em] text-slate-500">Your previous service fee</p>
+                    <p className="mt-1 text-xl text-slate-800">{activeClientOffer.currency} {activeClientOffer.respondingToAmount.toLocaleString()}</p>
+                    <p className="mt-2 text-[9px] leading-4 text-slate-500">Government fees, taxes and platform charges are calculated separately.</p>
+                  </div>
+                </div>
+
+                {showRevisedOffer ? (
+                  <div className="mt-4 rounded-lg border border-slate-200 p-4">
+                    <div className="grid gap-3 sm:grid-cols-[210px_minmax(0,1fr)]">
+                      <label className="text-[10px] text-slate-600">
+                        Revised professional fee
+                        <div className="mt-2 flex h-10 overflow-hidden rounded-lg border border-slate-200 focus-within:border-blue-500 focus-within:ring-2 focus-within:ring-blue-100">
+                          <span className="flex items-center border-r border-slate-200 px-3 text-[10px] text-slate-500">{activeClientOffer.currency}</span>
+                          <input
+                            type="number"
+                            min={activeClientOffer.amount + 0.01}
+                            max={activeClientOffer.respondingToAmount - 0.01}
+                            step="0.01"
+                            value={revisedAmount}
+                            onChange={(event) => setRevisedAmount(event.target.value)}
+                            className="min-w-0 flex-1 px-3 text-[11px] text-slate-800 outline-none"
+                            placeholder="Enter revised amount"
+                          />
+                        </div>
+                      </label>
+                      <label className="text-[10px] text-slate-600">
+                        Message to client <span className="text-slate-400">(optional)</span>
+                        <input
+                          value={negotiationMessage}
+                          onChange={(event) => setNegotiationMessage(event.target.value)}
+                          className="mt-2 h-10 w-full rounded-lg border border-slate-200 px-3 text-[11px] text-slate-800 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                          placeholder="Explain the revised amount"
+                        />
+                      </label>
+                    </div>
+                    <p className="mt-2 text-[9px] text-slate-500">Allowed range: more than {activeClientOffer.currency} {activeClientOffer.amount.toLocaleString()} and less than {activeClientOffer.currency} {activeClientOffer.respondingToAmount.toLocaleString()}.</p>
+                    <div className="mt-4 flex justify-end gap-2">
+                      <button type="button" disabled={Boolean(negotiationDecision)} onClick={() => setShowRevisedOffer(false)} className="rounded-lg border border-slate-200 bg-white px-4 py-2 text-[10px] text-slate-600 disabled:opacity-50">Back</button>
+                      <button type="button" disabled={Boolean(negotiationDecision)} onClick={() => void decideNegotiation("countered")} className="rounded-lg bg-blue-600 px-4 py-2 text-[10px] text-white hover:bg-blue-700 disabled:opacity-50">{negotiationDecision === "countered" ? "Sending..." : "Send Revised Offer"}</button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="mt-4 flex flex-col gap-2 sm:flex-row sm:justify-end">
+                    <button type="button" disabled={Boolean(negotiationDecision)} onClick={() => void decideNegotiation("declined")} className="rounded-lg border border-rose-200 bg-white px-4 py-2.5 text-[10px] text-rose-600 hover:bg-rose-50 disabled:opacity-50">{negotiationDecision === "declined" ? "Declining..." : "Decline Counter"}</button>
+                    <button type="button" disabled={Boolean(negotiationDecision)} onClick={() => setShowRevisedOffer(true)} className="rounded-lg border border-blue-200 bg-white px-4 py-2.5 text-[10px] text-blue-600 hover:bg-blue-50 disabled:opacity-50">Send Revised Offer</button>
+                    <button type="button" disabled={Boolean(negotiationDecision)} onClick={() => void decideNegotiation("accepted")} className="rounded-lg bg-blue-600 px-4 py-2.5 text-[10px] text-white hover:bg-blue-700 disabled:opacity-50">{negotiationDecision === "accepted" ? "Accepting..." : "Accept Counter"}</button>
+                  </div>
+                )}
+              </div>
+            </Panel>
+          ) : null}
+
+          {record.status === "negotiating" && record.waitingOn === "client" && activePartnerOffer ? (
+            <Panel title="Revised Offer Sent" subtitle="The client now decides whether to accept and pay, counter again, or decline.">
+              <div className="flex flex-col gap-3 p-5 sm:flex-row sm:items-center sm:justify-between">
+                <div>
+                  <p className="text-[9px] uppercase tracking-[0.08em] text-slate-400">Professional service fee</p>
+                  <p className="mt-1 text-xl text-[#1E3D73]">{activePartnerOffer.currency} {activePartnerOffer.amount.toLocaleString()}</p>
+                  {activePartnerOffer.message ? <p className="mt-2 text-[10px] leading-4 text-slate-600">{activePartnerOffer.message}</p> : null}
+                </div>
+                <span className="inline-flex self-start rounded-full border border-amber-200 bg-amber-50 px-3 py-1.5 text-[9px] text-amber-700">Waiting for client</span>
+              </div>
+            </Panel>
+          ) : null}
+
+          {record.status === "accepted_awaiting_quote" || (record.status === "negotiating" && record.waitingOn === "partner" && !activeClientOffer) ? (
             <PartnerQuoteComposer<VisaCase> caseRef={record.caseRef} onSubmitted={setRecord} />
           ) : null}
 
-          {["payment_confirmed", "in_progress"].includes(record.status) ? (
+          {["payment_confirmed", "in_progress", "completed"].includes(record.status) ? (
             <Panel title="Payment Completed" subtitle="The commercial lead is complete. Visa processing now continues in the dedicated Applications workspace.">
               <div className="flex flex-col gap-4 p-5 sm:flex-row sm:items-center sm:justify-between">
-                <div><p className="text-[11px] text-slate-800">This case is available under Visa Applications.</p><p className="mt-1 text-[9px] leading-4 text-slate-500">Start applicant forms, track embassy references, appointments and processing stages from there.</p></div>
+                <div><p className="text-[11px] text-slate-800">This lead remains here as the complete commercial history.</p><p className="mt-1 text-[9px] leading-4 text-slate-500">Use Visa Applications to review client-submitted intake, request eligibility documents, and track offline authority processing.</p></div>
                 <button type="button" onClick={() => navigate(`/services/visaPartner/applications/${record.caseRef}`)} className="inline-flex shrink-0 items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-2.5 text-[10px] text-white hover:bg-blue-700"><Plane size={14} /> Open Visa Applications</button>
               </div>
             </Panel>
@@ -224,9 +346,11 @@ const VisaSupportCasePage = () => {
             </Panel>
           ) : null}
 
-          <Panel title="Visa Support Request" subtitle="Client information shared for this case. Direct email and phone details remain private.">
+          <Panel title="Visa Support Request" subtitle={["payment_confirmed", "in_progress", "completed"].includes(record.status) ? "Payment is confirmed, so the connected client's direct contact details are available." : "Direct contact details unlock only after confirmed payment."}>
             <div className="grid grid-cols-1 gap-x-6 gap-y-4 p-5 text-[10px] sm:grid-cols-2 lg:grid-cols-3">
               <p><span className="text-slate-400">Client</span><br />{record.clientSnapshot.fullName}</p>
+              {record.clientSnapshot.email ? <p><span className="text-slate-400">Email</span><br /><a className="break-all text-blue-600 hover:underline" href={`mailto:${record.clientSnapshot.email}`}>{record.clientSnapshot.email}</a></p> : null}
+              {record.clientSnapshot.contactNumber ? <p><span className="text-slate-400">Phone</span><br /><a className="text-blue-600 hover:underline" href={`tel:${record.clientSnapshot.contactCode || ""}${record.clientSnapshot.contactNumber}`}>{[record.clientSnapshot.contactCode, record.clientSnapshot.contactNumber].filter(Boolean).join(" ")}</a></p> : null}
               <p><span className="text-slate-400">Nationality</span><br />{record.clientSnapshot.nationality || "—"}</p>
               <p><span className="text-slate-400">Visa type</span><br />{record.requestDetails.visaType || "—"}</p>
               <p><span className="text-slate-400">Origin</span><br />{record.requestDetails.originCountry || record.clientSnapshot.nationality || "—"}</p>
@@ -244,11 +368,12 @@ const VisaSupportCasePage = () => {
               <div className="flex items-center justify-between gap-3"><span className="text-slate-400">Status</span><StatusChip status={record.status} /></div>
               <div className="flex items-center justify-between gap-3"><span className="text-slate-400">Waiting on</span><span className="capitalize text-slate-700">{record.waitingOn}</span></div>
               <div className="flex items-center justify-between gap-3"><span className="text-slate-400">Quote versions</span><span className="text-slate-700">{record.quoteVersions?.length || 0}</span></div>
+              <div className="flex items-center justify-between gap-3"><span className="text-slate-400">Negotiation rounds</span><span className="text-slate-700">{record.negotiationOffers?.length || 0}</span></div>
               <div className="flex items-center justify-between gap-3"><span className="text-slate-400">Created</span><span className="text-slate-700">{formatDate(record.createdAt)}</span></div>
               {record.quoteDueAt && ["accepted_awaiting_quote", "negotiating"].includes(record.status) ? (
                 <div className="flex items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 p-2"><span className="text-amber-700">Quote due by</span><span className="text-amber-800">{formatDateTime(record.quoteDueAt)}</span></div>
               ) : null}
-              <div className="rounded-lg border border-emerald-100 bg-emerald-50 p-3 text-[9px] leading-4 text-emerald-700"><ShieldCheck size={14} className="mb-1" />Client contact details are protected. All communication and uploads should remain inside WONO.</div>
+              <div className="rounded-lg border border-emerald-100 bg-emerald-50 p-3 text-[9px] leading-4 text-emerald-700"><ShieldCheck size={14} className="mb-1" />{["payment_confirmed", "in_progress", "completed"].includes(record.status) ? "Payment is confirmed. Direct contact is available, while documents and case updates should remain inside WONO for a complete record." : "Client contact details are protected until payment is confirmed."}</div>
               {["accepted_awaiting_quote", "quote_received", "negotiating", "quote_declined"].includes(record.status) ? (
                 cancelling ? (
                   <div className="space-y-2 rounded-lg border border-rose-200 bg-rose-50 p-3">

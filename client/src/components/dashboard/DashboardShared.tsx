@@ -192,12 +192,18 @@ export const PlanUsageCard = ({
   leadAllowance,
   pendingPlan,
   onUpgrade,
+  periodLabel,
+  daysLeft,
 }: {
   planLabel: string;
   leadsUsed: number;
   leadAllowance: number;
   pendingPlan?: string | null;
   onUpgrade: () => void;
+  /** Optional "12 Jan – 12 Feb" billing-period label; omitted on Free/no active subscription. */
+  periodLabel?: string | null;
+  /** Optional days remaining until the current billing period renews. */
+  daysLeft?: number | null;
 }) => {
   const percent = leadAllowance > 0 ? Math.min(100, Math.round((leadsUsed / leadAllowance) * 100)) : 0;
   return (
@@ -222,6 +228,12 @@ export const PlanUsageCard = ({
       <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-blue-100">
         <div className="h-full rounded-full bg-gradient-to-r from-[#1E3D73] to-[#2563EB] transition-all duration-500" style={{ width: `${percent}%` }} />
       </div>
+      {periodLabel ? (
+        <div className="mt-2.5 flex items-center justify-between border-t border-blue-50 pt-2 text-[9px] font-pmedium text-slate-500">
+          <span>{periodLabel}</span>
+          {daysLeft != null ? <span className="text-[#1E3D73]">{daysLeft > 0 ? `${daysLeft} days left` : "Renewing soon"}</span> : null}
+        </div>
+      ) : null}
     </div>
   );
 };

@@ -35,6 +35,9 @@ const LEAD_STATUSES = new Set([
   "quote_declined",
   "quote_accepted",
   "payment_pending",
+  "payment_confirmed",
+  "in_progress",
+  "completed",
   "cancelled",
 ]);
 
@@ -167,7 +170,7 @@ const VisaSupportLeadsPage = () => {
   ];
 
   const cards: MetricCard[] = [
-    { label: "Lead Pipeline", value: rows.length, note: "Requests before payment", icon: Inbox, tone: "bg-blue-50 text-blue-700" },
+    { label: "Lead History", value: rows.length, note: "Every assigned Visa Support lead", icon: Inbox, tone: "bg-blue-50 text-blue-700" },
     { label: "Awaiting Review", value: pending, note: pending ? "Needs your decision" : "Inbox is clear", icon: Clock3, tone: "bg-amber-50 text-amber-600", accent: "border-l-4 border-l-amber-500", labelTone: "text-amber-600" },
     { label: "Accepted Leads", value: accepted, note: "Accepted before payment", icon: Check, tone: "bg-emerald-50 text-emerald-600", accent: "border-l-4 border-l-emerald-500", labelTone: "text-emerald-600" },
     { label: "Quote to Payment", value: active, note: "Active commercial stages", icon: Plane, tone: "bg-violet-50 text-violet-600", accent: "border-l-4 border-l-violet-500", labelTone: "text-violet-600" },
@@ -193,7 +196,7 @@ const VisaSupportLeadsPage = () => {
         searchPlaceholder="Search case, client, destination or visa type..."
         filters={(
           <select value={status} onChange={(event) => setStatus(event.target.value)} className="h-10 rounded-lg border border-slate-200 bg-white px-3 text-[11px] text-slate-600 outline-none focus:border-blue-500">
-            <option value="all">All lead statuses</option><option value="awaiting_partner">Awaiting review</option><option value="accepted_awaiting_quote">Accepted · quote due</option><option value="quote_received">Quote submitted</option><option value="negotiating">Negotiation</option><option value="quote_accepted">Client approved</option><option value="payment_pending">Payment pending</option><option value="partner_declined">Declined</option><option value="partner_response_expired">Response expired</option>
+            <option value="all">All lead statuses</option><option value="awaiting_partner">Awaiting review</option><option value="accepted_awaiting_quote">Accepted · quote due</option><option value="quote_received">Quote submitted</option><option value="negotiating">Negotiation</option><option value="quote_accepted">Client approved</option><option value="payment_pending">Payment pending</option><option value="payment_confirmed">Payment confirmed</option><option value="in_progress">In progress</option><option value="completed">Completed</option><option value="partner_declined">Declined</option><option value="partner_response_expired">Response expired</option>
           </select>
         )}
         emptyIcon={Inbox}

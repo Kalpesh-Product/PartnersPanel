@@ -25,6 +25,20 @@ export type QuoteVersion = {
   createdAt: string;
 };
 
+export type NegotiationOffer = {
+  _id?: string;
+  round: number;
+  amount: number;
+  currency: string;
+  proposedBy: "client" | "partner";
+  proposedById: string;
+  respondingToAmount: number;
+  message?: string;
+  status: "pending" | "accepted" | "declined" | "superseded";
+  createdAt: string;
+  resolvedAt?: string | null;
+};
+
 export type DocumentRequest = {
   _id: string;
   name: string;
@@ -170,7 +184,23 @@ export type VisaCase = {
   clientSnapshot: {
     fullName: string;
     nationality?: string;
+    email?: string;
+    contactCode?: string;
+    contactNumber?: string;
   };
+  partnerSnapshot?: {
+    fullName?: string;
+    companyName?: string;
+    email?: string;
+    contactCode?: string;
+    contactNumber?: string;
+  } | null;
+  serviceReview?: {
+    rating: number;
+    review: string;
+    submittedAt: string;
+    updatedAt: string;
+  } | null;
   requestDetails: {
     visaType?: string;
     originCountry?: string;
@@ -184,6 +214,7 @@ export type VisaCase = {
   partnerResponseDueAt?: string | null;
   quoteDueAt?: string | null;
   quoteVersions?: QuoteVersion[];
+  negotiationOffers?: NegotiationOffer[];
   documentRequests?: DocumentRequest[];
   visaApplications?: VisaApplication[];
   timeline?: TimelineEvent[];
