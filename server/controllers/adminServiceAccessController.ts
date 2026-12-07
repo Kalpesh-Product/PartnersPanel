@@ -1,6 +1,6 @@
 import type { Request, Response, NextFunction } from "express";
 import Partner from "../models/Partner.js";
-import { notificationBus } from "../lib/notificationBus.js";
+import { emitNotificationForPartner } from "../lib/notificationBus.js";
 import PartnerServiceAccessRequest from "../models/PartnerServiceAccessRequest.js";
 import { PARTNER_SERVICE_LABELS } from "../constants/partnerServices.js";
 
@@ -73,9 +73,8 @@ export const reviewServiceAccessRequest = async (req: Request, res: Response, ne
       targetUrl: "/dashboard",
       createdAt: new Date(),
     });
-    partner.notifications = partner.notifications.slice(0, 50);
     await partner.save();
-    notificationBus.emitNotification(String(partner._id));
+    emitNotificationForPartner(partner);
 
     request.status = status as "approved" | "rejected";
     request.reviewedAt = new Date();

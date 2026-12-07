@@ -177,8 +177,19 @@ const partnerSchema = new Schema<IPartner>(
   { timestamps: true },
 );
 
+// Keep the in-account feed bounded so the partner document — and the
+// /partners/me payload — does not grow without limit. Some controllers push
+// (newest last) and some unshift (newest first), so sort by createdAt first and
+// keep only the newest MAX_NOTIFICATIONS entries.
+const MAX_NOTIFICATIONS = 50;
+
 // Mongoose 9's save-hook signature is promise-based, not callback-style.
 partnerSchema.pre("save", async function (this: IPartner) {
+  if (this.isModified("notifications") && this.notifications.length > MAX_NOTIFICATIONS) {
+    this.notifications = [...this.notifications]
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+      .slice(0, MAX_NOTIFICATIONS);
+  }
   if (!this.isModified("password")) return;
   this.password = await bcrypt.hash(this.password, 10);
 });

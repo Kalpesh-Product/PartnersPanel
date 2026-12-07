@@ -2,7 +2,7 @@ import crypto from "crypto";
 import type { NextFunction, Request, Response } from "express";
 import mongoose from "mongoose";
 import Partner from "../models/Partner.js";
-import { notificationBus } from "../lib/notificationBus.js";
+import { emitNotificationForPartner } from "../lib/notificationBus.js";
 import PartnerServiceCase, {
   PARTNER_CASE_STATUSES,
   type PartnerCaseStatus,
@@ -796,7 +796,7 @@ export const selectPartnerForNomadsCase = async (req: Request, res: Response, ne
       createdAt: new Date(),
     });
     await Promise.all([record.save(), partner.save()]);
-    notificationBus.emitNotification(String(partner._id));
+    emitNotificationForPartner(partner);
     if (partner.email) {
       const email = buildNewLeadEmail({
         companyName: record.partnerSnapshot.companyName,
@@ -900,7 +900,7 @@ export const decideNomadsCaseQuote = async (req: Request, res: Response, next: N
         });
       }
       await Promise.all([record.save(), partner?.save()]);
-      if (partner) notificationBus.emitNotification(String(partner._id));
+      if (partner) emitNotificationForPartner(partner);
       sendPartnerCaseEmail(
         record,
         "Client sent a counter-offer",
@@ -1125,7 +1125,7 @@ export const confirmNomadsCasePayment = async (req: Request, res: Response, next
           createdAt: new Date(),
         });
         await partner.save();
-        notificationBus.emitNotification(String(partner._id));
+        emitNotificationForPartner(partner);
       }
     }
 
@@ -1252,7 +1252,7 @@ export const submitNomadsCaseDocument = async (req: Request, res: Response, next
         submittedAt: documentRequest.submittedAt,
       }),
     ]);
-    if (partner) notificationBus.emitNotification(String(partner._id));
+    if (partner) emitNotificationForPartner(partner);
     sendPartnerCaseEmail(record, "Client uploaded a document", "Document review", `${documentRequest.name} is ready for your review.`, true);
     const visaApplications = (await applicationsForCase(record.caseRef)).map(safeVisaApplicationForClient);
     return res.status(200).json({
@@ -1550,7 +1550,7 @@ export const submitNomadsVisaApplicationIntake = async (req: Request, res: Respo
       });
     }
     await Promise.all([application.save(), record.save(), partner?.save()]);
-    if (partner) notificationBus.emitNotification(String(partner._id));
+    if (partner) emitNotificationForPartner(partner);
     sendPartnerCaseEmail(record, "Client application submitted", "Action required", `${application.applicationRef} is ready for your review and document requirements.`, true);
     const visaApplications = (await applicationsForCase(record.caseRef)).map(safeVisaApplicationForClient);
     return res.status(200).json({ message: "Application sent to your Visa Support partner.", data: { ...clientSafeCase(record), visaApplications } });
@@ -2441,7 +2441,7 @@ export const submitNomadsCaseReview = async (req: Request, res: Response, next: 
         createdAt: now,
       });
       await partner.save();
-      notificationBus.emitNotification(String(partner._id));
+      emitNotificationForPartner(partner);
     }
     sendPartnerCaseEmail(
       record,

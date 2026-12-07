@@ -1,6 +1,6 @@
 import type { Request, Response, NextFunction } from "express";
 import Partner from "../models/Partner.js";
-import { notificationBus } from "../lib/notificationBus.js";
+import { emitNotificationForPartner } from "../lib/notificationBus.js";
 import PartnerPlanPayment from "../models/PartnerPlanPayment.js";
 import { getOrCreatePartnerPlanSettings } from "../models/PartnerPlanSettings.js";
 import { leadsUsedThisMonth, partnerLeadAllowance } from "./partnerCaseController.js";
@@ -268,7 +268,7 @@ export const confirmPartnerPlanPaymentAdmin = async (req: Request, res: Response
       });
     }
     await partner.save();
-    if (!wasAlreadyApplied) notificationBus.emitNotification(String(partner._id));
+    if (!wasAlreadyApplied) emitNotificationForPartner(partner);
 
     await PartnerPlanPayment.findOneAndUpdate(
       { stripeCheckoutSessionId },
@@ -324,7 +324,7 @@ export const endPartnerPlanSubscriptionAdmin = async (req: Request, res: Respons
       createdAt: new Date(),
     });
     await partner.save();
-    notificationBus.emitNotification(String(partner._id));
+    emitNotificationForPartner(partner);
     return res.status(200).json({ message: "Partner subscription cleared." });
   } catch (error) {
     next(error);

@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { toast } from "sonner";
 import api from "../lib/axios";
 import { store } from "../redux/store";
 import type { ShellProfile } from "../context/appShellContext";
+import type { NotificationItem } from "../components/NotificationPanel";
 import { useNotificationSound } from "./useNotificationSound";
 
 const NOTIFICATION_ICON = "/wono-favicon.png";
@@ -59,61 +59,71 @@ export function useRealtimeNotifications({
     isInitial.current = false;
   }, [profile]);
 
-  const refreshFromServer = useCallback(
-    async (alertNew: boolean) => {
-      if (!profileRef.current) return;
-      try {
-        const { data } = await api.get("/partners/me");
-        const partner = data?.data as ShellProfile | undefined;
-        if (!partner || !Array.isArray(partner.notifications)) return;
+  // Silent, full sync used only on (re)connect and when the tab becomes visible
+  // again — never on every event, so we don't refetch the whole profile per
+  // notification. Fills the badge if events were missed while disconnected.
+  const syncProfile = useCallback(async () => {
+    if (!profileRef.current) return;
+    try {
+      const { data } = await api.get("/partners/me");
+      const partner = data?.data as ShellProfile | undefined;
+      if (!partner || !Array.isArray(partner.notifications)) return;
+      notifiedIds.current = new Set(partner.notifications.map((n) => n._id).filter(Boolean));
+      setProfile(() => partner);
+    } catch {
+      // Silent: a missed refresh will be corrected by the next event/reconnect.
+    }
+  }, [setProfile]);
 
-        const currentIds = new Set(partner.notifications.map((n) => n._id).filter(Boolean));
+  // Chime + desktop pop-up for a single notification.
+  const alertForNotification = useCallback(
+    (notification: NotificationItem) => {
+      void playNotificationSound();
 
-        const newUnread = partner.notifications.filter(
-          (n) => !n.readAt && !notifiedIds.current.has(n._id),
-        );
+      const title = notification.title || "New notification";
+      const body = notification.description || "";
 
-        notifiedIds.current = currentIds;
-        setProfile(() => partner);
-
-        if (!alertNew || newUnread.length === 0) return;
-
-        void playNotificationSound();
-
-        // Pick the genuinely newest one (notifications may be pushed or
-        // unshifted depending on where they were created).
-        const newest = newUnread.reduce((a, b) =>
-          new Date(a.createdAt || 0).getTime() >= new Date(b.createdAt || 0).getTime() ? a : b,
-        );
-        const restCount = newUnread.length - 1;
-        const body =
-          restCount > 0
-            ? `${newest.description || ""} (+${restCount} more)`.trim()
-            : newest.description || "";
-
-        // In-app toast so the partner sees it immediately when the tab is open.
-        toast(newest.title || "New notification", { description: body || undefined });
-
-        // Desktop notification — the WhatsApp-style pop-up. This works even when
-        // the tab is in the background as long as permission was granted.
-        if (typeof Notification !== "undefined" && Notification.permission === "granted") {
-          try {
-            new Notification(newest.title || "New notification", {
-              body,
-              tag: newest._id,
-              renotify: true,
-              timestamp: new Date(newest.createdAt || Date.now()).getTime(),
-              icon: NOTIFICATION_ICON,
-            } as NotificationOptions);
-          } catch {
-            // Some browsers block the Notification constructor in certain contexts.
-          }
+      // Desktop notification — the WhatsApp-style pop-up. This works even when
+      // the tab is in the background as long as permission was granted.
+      if (typeof Notification !== "undefined" && Notification.permission === "granted") {
+        try {
+          new Notification(title, {
+            body,
+            tag: notification._id,
+            renotify: true,
+            timestamp: new Date(notification.createdAt || Date.now()).getTime(),
+            icon: NOTIFICATION_ICON,
+          } as NotificationOptions);
+        } catch {
+          // Some browsers block the Notification constructor in certain contexts.
         }
-      } catch {
-        // Silent: a missed refresh will be corrected by the next event/reconnect.
       }
     },
-    [setProfile, playNotificationSound],
+    [playNotificationSound],
+  );
+
+  // Merge the notification carried by the SSE event straight into local state,
+  // so a new alert costs zero extra requests. Deduped by id so reconnects or
+  // replayed events never double-alert.
+  const mergeNotification = useCallback(
+    (notification: NotificationItem) => {
+      const id = notification._id;
+      setProfile((current) => {
+        if (!current) return current;
+        const existing = current.notifications || [];
+        const notifications =
+          id && existing.some((n) => n._id === id)
+            ? existing.map((n) => (n._id === id ? { ...n, ...notification } : n))
+            : [notification, ...existing];
+        return { ...current, notifications: notifications.slice(0, 50) };
+      });
+
+      if (!id || notifiedIds.current.has(id)) return;
+      notifiedIds.current.add(id);
+      if (notification.readAt) return;
+      alertForNotification(notification);
+    },
+    [setProfile, alertForNotification],
   );
 
   // Ask for desktop-notification permission. Must be called from a real user
@@ -203,11 +213,22 @@ export function useRealtimeNotifications({
         // Stream is live again — reset the backoff and sync once so the badge
         // is fresh without polling.
         reconnectDelay.current = 5000;
-        void refreshFromServer(false);
+        void syncProfile();
       });
 
-      es.addEventListener("notification", () => {
-        void refreshFromServer(true);
+      es.addEventListener("notification", (event) => {
+        try {
+          const parsed = JSON.parse((event as MessageEvent).data);
+          const notification = parsed?.notification as NotificationItem | null | undefined;
+          if (notification?._id) {
+            // Payload is included in the event → no extra request needed.
+            mergeNotification(notification);
+            return;
+          }
+        } catch {
+          // Malformed payload — fall back to a silent full sync below.
+        }
+        void syncProfile();
       });
 
       es.onerror = () => {
@@ -231,7 +252,7 @@ export function useRealtimeNotifications({
         if (!esRef.current || esRef.current.readyState === EventSource.CLOSED) {
           connect();
         } else {
-          void refreshFromServer(false);
+          void syncProfile();
         }
       }
     };
@@ -245,7 +266,7 @@ export function useRealtimeNotifications({
       close();
       document.removeEventListener("visibilitychange", handleVisibility);
     };
-  }, [!!profile, refreshFromServer, refreshPermission]);
+  }, [!!profile, syncProfile, mergeNotification, refreshPermission]);
 
   return { requestPermission, enableAlerts, testAlert, permission };
 }

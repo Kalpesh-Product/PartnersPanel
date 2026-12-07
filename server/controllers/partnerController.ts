@@ -841,9 +841,9 @@ export const streamNotifications = async (req: AuthedRequest, res: Response) => 
     res.write(": ping\n\n");
   }, 25000);
 
-  const unsubscribe = notificationBus.onNotification(({ partnerId: targetId }) => {
+  const unsubscribe = notificationBus.onNotification(({ partnerId: targetId, notification }) => {
     if (String(targetId) !== partnerId) return;
-    send("notification", { partnerId: targetId });
+    send("notification", { notification });
   });
 
   req.on("close", () => {
