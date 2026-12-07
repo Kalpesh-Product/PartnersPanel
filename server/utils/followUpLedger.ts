@@ -53,7 +53,7 @@ export const syncFollowUpForCase = async (record: IPartnerServiceCase) => {
       },
       $setOnInsert: { sourceKey, lastResponseAt: new Date() },
     },
-    { new: true, upsert: true, setDefaultsOnInsert: true },
+    { returnDocument: "after", upsert: true, setDefaultsOnInsert: true },
   );
 };
 

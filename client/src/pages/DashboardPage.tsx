@@ -71,6 +71,10 @@ const DashboardPage = () => {
   const [planAllowances, setPlanAllowances] = useState<Partial<Record<PartnerPlanKey, number>>>({});
   const [submittingPlan, setSubmittingPlan] = useState<string | null>(null);
   const [planPeriod, setPlanPeriod] = useState<{ periodLabel: string | null; daysLeft: number | null }>({ periodLabel: null, daysLeft: null });
+  // Monthly lead usage comes from the server, which derives it from cases whose
+  // payment was confirmed this month. The partner document's `leadsClosed` is a
+  // separate legacy field, so reading it here left this meter stuck at 0.
+  const [leadUsage, setLeadUsage] = useState<{ leadsUsed: number; leadAllowance: number } | null>(null);
 
   const refreshServiceRequests = useCallback(async () => {
     try {
@@ -112,9 +116,19 @@ const DashboardPage = () => {
     let active = true;
     // Same latest-paid-period -> days-left calc as PlanBillingPage.tsx, so the
     // "Upgrade Plan" card here shows the same current-cycle date range/countdown.
-    api.get("/partners/me/plan-payments").then(({ data }) => {
+    Promise.all([
+      api.get("/partners/me/plan-payments"),
+      api.get("/partners/me/plan-billing"),
+    ]).then(([paymentsRes, billingRes]) => {
       if (!active) return;
-      const payments: Array<{ status: string; periodStart?: string | null; periodEnd?: string | null }> = Array.isArray(data?.data) ? data.data : [];
+      const billing = billingRes.data?.data as { leadsUsed?: number; leadAllowance?: number } | undefined;
+      if (billing) {
+        setLeadUsage({
+          leadsUsed: Number(billing.leadsUsed) || 0,
+          leadAllowance: Number(billing.leadAllowance) || 0,
+        });
+      }
+      const payments: Array<{ status: string; periodStart?: string | null; periodEnd?: string | null }> = Array.isArray(paymentsRes.data?.data) ? paymentsRes.data.data : [];
       const latestPaid = payments.find((payment) => payment.status === "paid");
       if (!latestPaid?.periodStart || !latestPaid?.periodEnd) return;
       setPlanPeriod({
@@ -162,8 +176,11 @@ const DashboardPage = () => {
   const firstName = ownerName.split(" ")[0];
   const plan = profile.plan || "free";
   const planLabel = PARTNER_PLAN_LABELS[plan];
-  const leadAllowance = planAllowances[plan] ?? PARTNER_LEAD_ALLOWANCE[plan];
-  const leadsUsed = profile.leadsClosed || 0;
+  const leadAllowance =
+    (leadUsage && leadUsage.leadAllowance > 0 ? leadUsage.leadAllowance : null) ??
+    planAllowances[plan] ??
+    PARTNER_LEAD_ALLOWANCE[plan];
+  const leadsUsed = leadUsage?.leadsUsed ?? 0;
   const pendingPlan = profile.planRequest?.status === "pending" ? PARTNER_PLAN_LABELS[profile.planRequest.plan as PartnerPlanKey] : null;
   const hasUpgrades = plan !== "growth";
 

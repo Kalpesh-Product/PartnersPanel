@@ -11,6 +11,7 @@ import {
   uploadSetupDocument,
   markNotificationRead,
   markAllNotificationsRead,
+  streamNotifications,
   updateMyAccountDetails,
   verifyPartnerPassword,
   changePartnerPassword,
@@ -48,6 +49,7 @@ router.post("/me/service-access-requests", requestServiceAccess);
 router.post("/me/service-access-requests/bulk", requestServiceAccessBulk);
 router.get("/me/agreement", getSetupAgreement);
 router.post("/me/setup-documents", upload.single("file"), uploadSetupDocument);
+router.get("/me/notifications/stream", streamNotifications);
 router.patch("/me/notifications/read-all", markAllNotificationsRead);
 router.patch("/me/notifications/:id/read", markNotificationRead);
 router.get("/me/support-tickets", listMySupportTickets);

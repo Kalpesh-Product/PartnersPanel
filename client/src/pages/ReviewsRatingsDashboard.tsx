@@ -107,7 +107,11 @@ const ReviewsRatingsDashboard = () => {
   const trendOptions: ApexOptions = {
     chart: { toolbar: { show: false }, fontFamily: "Poppins-Regular" },
     plotOptions: { bar: { borderRadius: 4, columnWidth: "55%" } },
-    dataLabels: { enabled: false },
+    dataLabels: {
+      enabled: true,
+      formatter: (value) => String(Math.round(Number(value))),
+      style: { fontSize: "10px", fontWeight: 600, colors: ["#ffffff"] },
+    },
     grid: { borderColor: "#EEF2F7" },
     xaxis: { categories: activity.map((item) => item.label) },
     colors: ["#2563EB", "#10B981"],

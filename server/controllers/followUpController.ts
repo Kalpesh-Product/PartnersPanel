@@ -69,7 +69,7 @@ export const updateFollowUp = async (req: Request, res: Response, next: NextFunc
     if (dueAt && !Number.isNaN(new Date(dueAt).getTime())) update.dueAt = new Date(dueAt);
     if (status && ["open", "resolved"].includes(status)) update.status = status;
 
-    const followUp = await FollowUp.findByIdAndUpdate(req.params.id, update, { new: true });
+    const followUp = await FollowUp.findByIdAndUpdate(req.params.id, update, { returnDocument: "after" });
     if (!followUp) return res.status(404).json({ message: "Follow-up not found." });
 
     return res.status(200).json({ message: "Follow-up updated.", data: followUp });

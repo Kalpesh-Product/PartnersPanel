@@ -11,7 +11,11 @@ const disabledMessage = "This account has been disabled. Please contact the WONO
 
 const verifyJwt = (req: any, res: any, next: any) => {
   const header = req.headers?.authorization || "";
-  const token = header.startsWith("Bearer ") ? header.slice(7) : null;
+  const headerToken = header.startsWith("Bearer ") ? header.slice(7) : null;
+  // SSE/EventSource cannot set custom headers, so allow a query token only as
+  // a fallback (used by the notification stream endpoint).
+  const queryToken = typeof req.query?.token === "string" ? req.query.token : null;
+  const token = headerToken || queryToken;
   if (!token) return res.status(401).json({ message: "Access token is required." });
 
   jwt.verify(token, process.env.JWT_SECRET as string, async (err: unknown, decoded: any) => {

@@ -67,7 +67,7 @@ export const syncCommissionForCase = async (record: IPartnerServiceCase) => {
         note: `Created automatically from the paid quote. WONO platform fee: ${quote.platformFeePercent || 0}%.`,
       },
     },
-    { new: true, upsert: true, setDefaultsOnInsert: true },
+    { returnDocument: "after", upsert: true, setDefaultsOnInsert: true },
   );
 };
 

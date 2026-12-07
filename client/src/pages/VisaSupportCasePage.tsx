@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Circle,
   Clock3,
+  ExternalLink,
   FileCheck2,
   FolderOpen,
   Plane,
@@ -29,16 +30,31 @@ const CASE_STEPS = [
   { label: "Prepare Quote", icon: FileCheck2 },
   { label: "Client Review", icon: Clock3 },
   { label: "Payment", icon: WalletCards },
+  { label: "Application Details", icon: UserRound },
+  { label: "Documents", icon: FileCheck2 },
+  { label: "Processing", icon: Plane },
+  { label: "Completed", icon: CheckCircle2 },
 ];
 
-const statusStep = (status: string) => {
-  if (["payment_confirmed", "in_progress", "completed"].includes(status)) return 4;
+const statusStep = (record: VisaCase) => {
+  const status = record.status;
+  if (status === "completed") return 8;
+  if (["payment_confirmed", "in_progress"].includes(status)) {
+    const applications = record.visaApplications || [];
+    const processingStarted = applications.some((application) => !["intake_pending", "documents_pending"].includes(application.status));
+    if (processingStarted) return 7;
+    const intakeSubmitted = applications.length > 0 && applications.every((application) => application.clientIntake?.status === "submitted");
+    if ((record.documentRequests || []).length || intakeSubmitted) return 6;
+    return 5;
+  }
   if (["quote_accepted", "payment_pending"].includes(status)) return 4;
   if (["quote_received", "negotiating", "quote_declined"].includes(status)) return 3;
   if (status === "accepted_awaiting_quote") return 2;
   if (["awaiting_partner", "partner_declined", "quote_response_expired"].includes(status)) return 1;
   return 0;
 };
+
+const isCommerciallyComplete = (status: string) => ["payment_confirmed", "in_progress", "completed"].includes(status);
 
 const formatDate = (value?: string | null) => {
   if (!value) return "—";
@@ -60,11 +76,11 @@ const StatusChip = ({ status }: { status: string }) => (
   </span>
 );
 
-const Panel = ({ title, subtitle, children }: { title: string; subtitle?: string; children: React.ReactNode }) => (
+const Panel = ({ title, subtitle, action, children }: { title: string; subtitle?: string; action?: React.ReactNode; children: React.ReactNode }) => (
   <section className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
-    <div className="border-b border-slate-100 px-5 py-4">
-      <h2 className="text-[11px] uppercase tracking-[0.08em] text-[#1E3D73]">{title}</h2>
-      {subtitle ? <p className="mt-1 text-[10px] leading-4 text-slate-500">{subtitle}</p> : null}
+    <div className="flex flex-col gap-3 border-b border-slate-100 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
+      <div><h2 className="text-[11px] uppercase tracking-[0.08em] text-[#1E3D73]">{title}</h2>{subtitle ? <p className="mt-1 text-[10px] leading-4 text-slate-500">{subtitle}</p> : null}</div>
+      {action ? <div className="shrink-0">{action}</div> : null}
     </div>
     {children}
   </section>
@@ -98,7 +114,8 @@ const VisaSupportCasePage = () => {
     return () => { active = false; };
   }, [caseRef]);
 
-  const currentStep = record ? statusStep(record.status) : 0;
+  const currentStep = record ? statusStep(record) : 0;
+  const leadStatus = record && isCommerciallyComplete(record.status) ? "completed" : record?.status || "awaiting_partner";
   const latestQuote = record?.quoteVersions?.at(-1);
   const activeClientOffer = useMemo(
     () => [...(record?.negotiationOffers || [])]
@@ -116,6 +133,11 @@ const VisaSupportCasePage = () => {
     () => [...(record?.timeline || [])].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()),
     [record?.timeline],
   );
+  const paymentEvent = useMemo(
+    () => [...(record?.timeline || [])].reverse().find((event) => event.event === "payment_confirmed"),
+    [record?.timeline],
+  );
+  const invoiceUrl = String(paymentEvent?.metadata?.invoiceUrl || paymentEvent?.metadata?.invoicePdfUrl || "");
 
   const applyCaseResult = (next: VisaCase) => {
     setRecord((current) => ({
@@ -209,17 +231,17 @@ const VisaSupportCasePage = () => {
       <header className="rounded-xl border border-slate-200 bg-white px-5 py-4 shadow-sm">
         <div className="flex flex-col gap-5 xl:flex-row xl:items-center xl:justify-between">
           <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2"><h1 className="text-[20px] uppercase tracking-tight text-[#1E3D73]">{record.caseRef}</h1><StatusChip status={record.status} /></div>
+            <div className="flex flex-wrap items-center gap-2"><h1 className="text-[20px] uppercase tracking-tight text-[#1E3D73]">{record.caseRef}</h1><StatusChip status={leadStatus} /></div>
             <p className="mt-1 text-[10px] text-slate-500">{record.clientSnapshot.fullName} · {record.requestDetails.visaType || "Visa Support"} · {[record.requestDetails.destinationCountry, record.requestDetails.destinationState].filter(Boolean).join(", ") || "Destination pending"}</p>
           </div>
 
           <div className="min-w-0 xl:w-[68%]">
             <p className="mb-2 text-right text-[8px] uppercase tracking-[0.12em] text-slate-400">Case progress</p>
             <div className="overflow-x-auto pb-1">
-              <div className="flex min-w-[690px] items-start">
+              <div className="flex min-w-[1120px] items-start">
                 {CASE_STEPS.map(({ label, icon: Icon }, index) => {
-                  const complete = index < currentStep;
-                  const active = index === currentStep;
+                  const complete = index < currentStep || (record.status === "completed" && index === currentStep);
+                  const active = index === currentStep && record.status !== "completed";
                   return (
                     <div key={label} className="relative flex flex-1 flex-col items-center px-1 text-center">
                       {index > 0 ? <span className={`absolute right-1/2 top-4 h-0.5 w-full ${index <= currentStep ? "bg-blue-600" : "bg-slate-200"}`} /> : null}
@@ -323,10 +345,12 @@ const VisaSupportCasePage = () => {
           ) : null}
 
           {["payment_confirmed", "in_progress", "completed"].includes(record.status) ? (
-            <Panel title="Payment Completed" subtitle="The commercial lead is complete. Visa processing now continues in the dedicated Applications workspace.">
-              <div className="flex flex-col gap-4 p-5 sm:flex-row sm:items-center sm:justify-between">
+            <Panel title="Payment Completed" subtitle="The commercial lead is complete. Visa processing now continues in the dedicated Applications workspace." action={invoiceUrl ? <a href={invoiceUrl} target="_blank" rel="noreferrer" className="inline-flex min-h-9 items-center justify-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 text-[10px] text-emerald-700 hover:bg-emerald-100"><ExternalLink size={12} /> View payment invoice</a> : null}>
+              <div className="p-5">
                 <div><p className="text-[11px] text-slate-800">This lead remains here as the complete commercial history.</p><p className="mt-1 text-[9px] leading-4 text-slate-500">Use Visa Applications to review client-submitted intake, request eligibility documents, and track offline authority processing.</p></div>
-                <button type="button" onClick={() => navigate(`/services/visaPartner/applications/${record.caseRef}`)} className="inline-flex shrink-0 items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-2.5 text-[10px] text-white hover:bg-blue-700"><Plane size={14} /> Open Visa Applications</button>
+                <div className="mt-4 flex w-full flex-col gap-2 sm:flex-row sm:flex-wrap sm:justify-end">
+                  <button type="button" onClick={() => navigate(`/services/visaPartner/applications/${record.caseRef}`)} className="inline-flex min-h-10 shrink-0 items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 text-[10px] text-white hover:bg-blue-700"><Plane size={14} /> Open Visa Applications</button>
+                </div>
               </div>
             </Panel>
           ) : null}
@@ -365,7 +389,7 @@ const VisaSupportCasePage = () => {
         <aside className="space-y-4">
           <Panel title="Case Snapshot">
             <div className="space-y-3 p-4 text-[10px]">
-              <div className="flex items-center justify-between gap-3"><span className="text-slate-400">Status</span><StatusChip status={record.status} /></div>
+              <div className="flex items-center justify-between gap-3"><span className="text-slate-400">Status</span><StatusChip status={leadStatus} /></div>
               <div className="flex items-center justify-between gap-3"><span className="text-slate-400">Waiting on</span><span className="capitalize text-slate-700">{record.waitingOn}</span></div>
               <div className="flex items-center justify-between gap-3"><span className="text-slate-400">Quote versions</span><span className="text-slate-700">{record.quoteVersions?.length || 0}</span></div>
               <div className="flex items-center justify-between gap-3"><span className="text-slate-400">Negotiation rounds</span><span className="text-slate-700">{record.negotiationOffers?.length || 0}</span></div>

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { CheckCircle2, Clock3, ExternalLink, FileCheck2, Plane, Send, UserRound } from "lucide-react";
 import { useNavigate, useParams } from "react-router-dom";
 import { toast } from "sonner";
+import CaseDocumentRequestsPanel from "../components/visa/CaseDocumentRequestsPanel";
 import VisaApplicantWorkspaceForm from "../components/visa/VisaApplicantWorkspaceForm";
 import api from "../lib/axios";
 import { getErrorMessage } from "../lib/getErrorMessage";
@@ -144,7 +145,10 @@ const VisaApplicationWorkspacePage = () => {
       <header className="rounded-xl border border-slate-200 bg-white px-5 py-4 shadow-sm">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
           <div><div className="flex flex-wrap items-center gap-2"><h1 className="text-[20px] uppercase tracking-tight text-[#1E3D73]">{record.caseRef}</h1><span className="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[9px] uppercase tracking-[0.06em] text-emerald-700">Payment completed</span></div><p className="mt-1 text-[10px] text-slate-500">{record.clientSnapshot.fullName} · {record.requestDetails.visaType || "Visa Support"} · {[record.requestDetails.destinationCountry, record.requestDetails.destinationState].filter(Boolean).join(", ") || "Destination pending"}</p></div>
-          <p className="text-[9px] text-slate-400">Travel date: <span className="text-slate-700">{formatDate(record.requestDetails.travelDate)}</span></p>
+          <div className="flex flex-col items-start gap-2 sm:items-end">
+            <p className="text-[9px] text-slate-400">Travel date: <span className="text-slate-700">{formatDate(record.requestDetails.travelDate)}</span></p>
+            {invoiceUrl ? <a href={invoiceUrl} target="_blank" rel="noreferrer" className="inline-flex min-h-9 items-center justify-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 text-[10px] text-emerald-700 hover:bg-emerald-100"><ExternalLink size={12} /> View payment invoice</a> : null}
+          </div>
         </div>
       </header>
 
@@ -160,7 +164,7 @@ const VisaApplicationWorkspacePage = () => {
 
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_310px]">
         <div className="space-y-4">
-          {applications.map((application) => {
+          {applications.map((application, applicationIndex) => {
             const intakeReady = ["submitted", "changes_requested"].includes(application.clientIntake?.status || "draft");
             if (!intakeReady) {
               return (
@@ -173,6 +177,7 @@ const VisaApplicationWorkspacePage = () => {
               );
             }
             const nextStatuses = APPLICATION_TRANSITIONS[application.status];
+            const applicationDocuments = (record.documentRequests || []).filter((document) => document.applicationRef ? document.applicationRef === application.applicationRef : applicationIndex === 0);
             return (
               <VisaApplicantWorkspaceForm
                 key={`${application.applicationRef}-${application.updatedAt || "draft"}`}
@@ -180,6 +185,7 @@ const VisaApplicationWorkspacePage = () => {
                 nextStatuses={nextStatuses}
                 saving={savingRef === application.applicationRef}
                 onSave={(payload) => saveApplication(application, payload)}
+                documentsPanel={<CaseDocumentRequestsPanel record={record} documents={applicationDocuments} reviewOnly onUpdate={applyCaseResult} />}
               />
             );
           })}

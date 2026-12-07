@@ -3,6 +3,7 @@ import { useNavigate } from "react-router-dom";
 import {
   AlertTriangle,
   Bell,
+  BellRing,
   Calendar,
   CalendarClock,
   CheckCheck,
@@ -126,6 +127,8 @@ interface NotificationPanelProps {
   isLoading?: boolean;
   onMarkRead?: (notificationId: string) => void;
   onMarkAllRead?: () => void;
+  permission?: NotificationPermission;
+  onTestAlert?: () => Promise<{ soundPlayed: boolean; permission: NotificationPermission }>;
 }
 
 const NotificationPanel = ({
@@ -135,11 +138,39 @@ const NotificationPanel = ({
   isLoading = false,
   onMarkRead,
   onMarkAllRead,
+  permission,
+  onTestAlert,
 }: NotificationPanelProps) => {
   const [activeTab, setActiveTab] = useState("all");
+  const [testingAlert, setTestingAlert] = useState(false);
+  const [testMessage, setTestMessage] = useState<string | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
   const isDesktop = useMediaQuery("(min-width: 768px)");
   const navigate = useNavigate();
+
+  const effectivePermission: NotificationPermission =
+    permission ?? (typeof Notification === "undefined" ? "denied" : Notification.permission);
+
+  const handleTestAlert = async () => {
+    if (!onTestAlert) return;
+    setTestingAlert(true);
+    setTestMessage(null);
+    try {
+      const result = await onTestAlert();
+      if (result.permission !== "granted") {
+        setTestMessage("Popup blocked — allow notifications for this site in your browser.");
+      } else if (!result.soundPlayed) {
+        setTestMessage("Popup sent, but sound was blocked. Click anywhere on the page, then try again.");
+      } else {
+        setTestMessage("Test sent — you should hear a chime and see a popup.");
+      }
+    } catch {
+      setTestMessage("Could not send the test alert.");
+    } finally {
+      setTestingAlert(false);
+      window.setTimeout(() => setTestMessage(null), 7000);
+    }
+  };
 
   const stableOnClose = useCallback(() => {
     onClose?.();
@@ -425,6 +456,48 @@ const NotificationPanel = ({
           </button>
         </div>
       )}
+{/* 
+      <div className="shrink-0 border-t border-slate-100 bg-white px-5 py-2.5">
+        <div className="flex items-center justify-between gap-3">
+          <span className="flex min-w-0 items-center gap-1.5 text-[10.5px] font-pmedium text-slate-500">
+            <BellRing
+              size={12}
+              className={effectivePermission === "granted" ? "text-emerald-500" : "text-slate-400"}
+            />
+            <span className="truncate">
+              Desktop alerts:{" "}
+              <span
+                className={
+                  effectivePermission === "granted"
+                    ? "text-emerald-600"
+                    : effectivePermission === "denied"
+                      ? "text-rose-600"
+                      : "text-amber-600"
+                }
+              >
+                {effectivePermission === "granted"
+                  ? "On"
+                  : effectivePermission === "denied"
+                    ? "Blocked"
+                    : "Off"}
+              </span>
+            </span>
+          </span>
+          {onTestAlert && (
+            <button
+              type="button"
+              onClick={() => void handleTestAlert()}
+              disabled={testingAlert}
+              className="shrink-0 rounded-lg border border-slate-200 px-2.5 py-1 text-[10.5px] font-pmedium text-slate-600 transition-colors hover:border-blue-200 hover:bg-blue-50 hover:text-[#2563EB] disabled:cursor-not-allowed disabled:opacity-70"
+            >
+              {testingAlert ? "Sending…" : "Test alert"}
+            </button>
+          )}
+        </div>
+        {testMessage && (
+          <p className="mt-1.5 text-[10.5px] leading-relaxed text-slate-400">{testMessage}</p>
+        )}
+      </div> */}
     </>
   );
 

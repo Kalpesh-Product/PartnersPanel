@@ -24,6 +24,9 @@ interface HeaderProps {
   unseenCount?: number;
   onMarkRead?: (notificationId: string) => void;
   onMarkAllRead?: () => void;
+  onRequestPermission?: () => Promise<NotificationPermission>;
+  notificationPermission?: NotificationPermission;
+  onTestAlert?: () => Promise<{ soundPlayed: boolean; permission: NotificationPermission }>;
 }
 
 const Header = ({
@@ -38,6 +41,9 @@ const Header = ({
   unseenCount,
   onMarkRead,
   onMarkAllRead,
+  onRequestPermission,
+  notificationPermission,
+  onTestAlert,
 }: HeaderProps) => {
   const navigate = useNavigate();
   const isMobile = useMediaQuery("(max-width: 768px)");
@@ -60,9 +66,19 @@ const Header = ({
     setAnchorEl(profileAvatarRef.current);
   };
 
-  const handleNotificationClick = () => {
+  const handleNotificationClick = async () => {
     setAnchorEl(null);
     setIsNotificationOpen((current) => !current);
+    // Notification permission requires a user gesture, so prompt here when the
+    // bell is clicked. This lets the partner enable desktop alerts like
+    // WhatsApp shows on a laptop.
+    if (onRequestPermission) {
+      try {
+        await onRequestPermission();
+      } catch {
+        // Permission prompt blocked or dismissed — silently ignore.
+      }
+    }
   };
 
   const handlePopoverClose = () => setAnchorEl(null);
@@ -242,6 +258,8 @@ const Header = ({
         notifications={notifications}
         onMarkRead={onMarkRead}
         onMarkAllRead={onMarkAllRead}
+        permission={notificationPermission}
+        onTestAlert={onTestAlert}
       />
     </>
   );

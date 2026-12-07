@@ -13,6 +13,10 @@ import Footer from "../components/Footer";
 import Breadcrumb from "../components/Breadcrumb";
 import ScrollToTopButton from "../components/ScrollToTopButton";
 import PageSkeleton from "../components/ui/Skeleton";
+import NotificationPermissionBanner from "../components/NotificationPermissionBanner";
+import { useRealtimeNotifications } from "../hooks/useRealtimeNotifications";
+
+const BANNER_DISMISS_KEY = "wono:hide-notification-banner";
 
 // One persistent shell for every authenticated module: header, rail, breadcrumb,
 // content frame and footer mount once and only <Outlet /> swaps when the module
@@ -152,6 +156,43 @@ const AppLayout = () => {
     }
   };
 
+  // Real-time notifications over a single SSE connection (no polling). Plays a
+  // chime + shows a desktop alert when a new unread notification arrives.
+  const { requestPermission, enableAlerts, testAlert, permission } = useRealtimeNotifications({
+    profile,
+    setProfile,
+  });
+
+  const [bannerDismissed, setBannerDismissed] = useState(() => {
+    try {
+      return localStorage.getItem(BANNER_DISMISS_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
+  const [enablingAlerts, setEnablingAlerts] = useState(false);
+
+  const dismissBanner = () => {
+    setBannerDismissed(true);
+    try {
+      localStorage.setItem(BANNER_DISMISS_KEY, "1");
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleEnableAlerts = async () => {
+    setEnablingAlerts(true);
+    try {
+      await enableAlerts();
+    } finally {
+      setEnablingAlerts(false);
+    }
+  };
+
+  const showPermissionBanner =
+    typeof Notification !== "undefined" && permission !== "granted" && !bannerDismissed;
+
   if (loading || !profile) {
     return <PageSkeleton breadcrumb={trailFor(pathname, hash).map((crumb) => crumb.label)} label="Loading workspace" />;
   }
@@ -169,6 +210,9 @@ const AppLayout = () => {
           notifications={profile.notifications || []}
           onMarkRead={markNotificationRead}
           onMarkAllRead={markAllNotificationsRead}
+          onRequestPermission={requestPermission}
+          notificationPermission={permission}
+          onTestAlert={testAlert}
         />
       </header>
 
@@ -214,6 +258,16 @@ const AppLayout = () => {
 
         <main className="min-w-0 flex-1 bg-[#F7F8FA] p-3">
           <Breadcrumb items={trailFor(pathname, hash)} />
+          {showPermissionBanner ? (
+            <div className="mt-2">
+              <NotificationPermissionBanner
+                permission={permission}
+                busy={enablingAlerts}
+                onEnable={() => void handleEnableAlerts()}
+                onDismiss={dismissBanner}
+              />
+            </div>
+          ) : null}
           <div className="mt-2 rounded-xl border-2 border-slate-200 bg-white p-4 text-[12px] text-[#0F172A]">
             <ShellContext.Provider value={{ profile, services, setProfile, refreshProfile: loadProfile }}>
               <Outlet />

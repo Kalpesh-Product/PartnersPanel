@@ -41,12 +41,14 @@ export type NegotiationOffer = {
 
 export type DocumentRequest = {
   _id: string;
+  applicationRef?: string;
+  documentKey?: string;
   name: string;
   category: string;
   instructions?: string;
   required: boolean;
   deadline?: string | null;
-  status: "requested" | "submitted" | "approved" | "reupload_requested";
+  status: "requested" | "uploaded" | "submitted" | "approved" | "reupload_requested";
   requestedAt: string;
   fileUrl?: string;
   fileName?: string;
@@ -99,6 +101,21 @@ export type VisaApplicationDocument = {
   fileName?: string;
   requestedAt?: string | null;
   submittedAt?: string | null;
+};
+
+export type VisaQuestionType = "text" | "textarea" | "select" | "date" | "boolean";
+
+export type VisaApplicationQuestion = {
+  _id?: string;
+  key: string;
+  section: string;
+  label: string;
+  helpText?: string;
+  type: VisaQuestionType;
+  required: boolean;
+  options?: string[];
+  source: "system" | "destination" | "partner";
+  answer?: string | boolean | null;
 };
 
 export type VisaApplication = {
@@ -159,6 +176,7 @@ export type VisaApplication = {
   };
   passportReturnStatus?: "not_applicable" | "with_applicant" | "submitted" | "ready_for_collection" | "dispatched" | "returned";
   documentChecklist?: VisaApplicationDocument[];
+  questionnaire?: VisaApplicationQuestion[];
   clientIntake?: {
     status?: "draft" | "submitted" | "changes_requested";
     informationConfirmed?: boolean;

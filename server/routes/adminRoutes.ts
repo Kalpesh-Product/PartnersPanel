@@ -19,7 +19,9 @@ import {
   listEligiblePartners,
   selectPartnerForNomadsCase,
   decideNomadsCaseQuote,
+  uploadNomadsCaseDocument,
   submitNomadsCaseDocument,
+  removeNomadsCaseDocumentDraft,
   startNomadsVisaApplications,
   updateNomadsVisaApplicationIntake,
   submitNomadsVisaApplicationIntake,
@@ -67,6 +69,8 @@ router.get("/cases/integrations/nomads/:caseRef", getNomadsCase);
 router.get("/cases/integrations/nomads/:caseRef/eligible-partners", listEligiblePartners);
 router.post("/cases/integrations/nomads/:caseRef/select-partner", selectPartnerForNomadsCase);
 router.post("/cases/integrations/nomads/:caseRef/quote-decision", decideNomadsCaseQuote);
+router.post("/cases/integrations/nomads/:caseRef/document-requests/:requestId/upload", uploadNomadsCaseDocument);
+router.delete("/cases/integrations/nomads/:caseRef/document-requests/:requestId/upload", removeNomadsCaseDocumentDraft);
 router.post("/cases/integrations/nomads/:caseRef/document-requests/:requestId/submit", submitNomadsCaseDocument);
 router.post("/cases/integrations/nomads/:caseRef/applications/start", startNomadsVisaApplications);
 router.patch("/cases/integrations/nomads/:caseRef/applications/:applicationRef", updateNomadsVisaApplicationIntake);

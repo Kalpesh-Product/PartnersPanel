@@ -83,12 +83,14 @@ export interface IPartnerCaseAssignment {
 }
 
 export interface IPartnerCaseDocumentRequest {
+  applicationRef?: string;
+  documentKey?: string;
   name: string;
   category: string;
   instructions: string;
   required: boolean;
   deadline: Date | null;
-  status: "requested" | "submitted" | "approved" | "reupload_requested";
+  status: "requested" | "uploaded" | "submitted" | "approved" | "reupload_requested";
   requestedById: string;
   requestedAt: Date;
   fileUrl: string;
@@ -235,6 +237,8 @@ const partnerAssignmentSchema = new Schema<IPartnerCaseAssignment>(
 
 const documentRequestSchema = new Schema<IPartnerCaseDocumentRequest>(
   {
+    applicationRef: { type: String, trim: true, uppercase: true, default: "" },
+    documentKey: { type: String, trim: true, default: "" },
     name: { type: String, trim: true, required: true },
     category: { type: String, trim: true, default: "Other" },
     instructions: { type: String, trim: true, default: "" },
@@ -242,7 +246,7 @@ const documentRequestSchema = new Schema<IPartnerCaseDocumentRequest>(
     deadline: { type: Date, default: null },
     status: {
       type: String,
-      enum: ["requested", "submitted", "approved", "reupload_requested"],
+      enum: ["requested", "uploaded", "submitted", "approved", "reupload_requested"],
       default: "requested",
     },
     requestedById: { type: String, trim: true, required: true },

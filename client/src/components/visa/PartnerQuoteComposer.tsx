@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { CalendarDays, Check, CheckCircle2, ChevronDown, Plus, Send, Sparkles, X } from "lucide-react";
+import { Check, CheckCircle2, ChevronDown, Plus, Send, Sparkles, X } from "lucide-react";
 import { toast } from "sonner";
 import api from "../../lib/axios";
 import { getErrorMessage } from "../../lib/getErrorMessage";
@@ -247,7 +247,7 @@ const PartnerQuoteComposer = <T,>({ caseRef, onSubmitted }: PartnerQuoteComposer
           ) : null}
         </div>
         <label className="text-[10px] uppercase tracking-[0.08em] text-slate-500">Expected timeline <span className="text-rose-500">*</span><input value={expectedTimeline} onChange={(event) => setExpectedTimeline(event.target.value)} placeholder="Example: 7–10 business days" className={fieldClass} /></label>
-        <label className="text-[10px] uppercase tracking-[0.08em] text-slate-500">Quote valid until <span className="text-rose-500">*</span><div className="relative"><input type="date" min={minimumDate} value={validUntil} onChange={(event) => setValidUntil(event.target.value)} className={`${fieldClass} pr-10`} /><CalendarDays size={15} className="pointer-events-none absolute right-3 top-4 text-slate-400" /></div></label>
+        <label className="text-[10px] uppercase tracking-[0.08em] text-slate-500">Quote valid until <span className="text-rose-500">*</span><input type="date" min={minimumDate} value={validUntil} onChange={(event) => setValidUntil(event.target.value)} className={fieldClass} /></label>
 
         <ChecklistPicker label="Included services" required options={inclusionOptions} selected={inclusions} customValue={customInclusion} onCustomValueChange={setCustomInclusion} onToggle={(item) => toggleItem(item, inclusions, setInclusions)} onAddCustom={() => addCustomItem(customInclusion, inclusions, setInclusions, () => setCustomInclusion(""))} onRemove={(item) => setInclusions(inclusions.filter((entry) => entry !== item))} />
         <ChecklistPicker label="Exclusions" options={exclusionOptions} selected={exclusions} customValue={customExclusion} onCustomValueChange={setCustomExclusion} onToggle={(item) => toggleItem(item, exclusions, setExclusions)} onAddCustom={() => addCustomItem(customExclusion, exclusions, setExclusions, () => setCustomExclusion(""))} onRemove={(item) => setExclusions(exclusions.filter((entry) => entry !== item))} />

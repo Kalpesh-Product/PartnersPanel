@@ -153,6 +153,8 @@ const PlanBillingPage = () => {
         subtitle="Review your current partner plan, monthly lead usage and past upgrade payments."
       />
 
+      {/* Same monthly lead-usage meter as the dashboard masthead; both read
+          leadsUsed/leadAllowance from GET /partners/me/plan-billing. */}
       {/* <section className="rounded-xl border border-slate-200 bg-white p-5">
         <PlanUsageCard
           planLabel={planLabel}

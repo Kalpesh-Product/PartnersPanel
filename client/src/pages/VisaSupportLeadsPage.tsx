@@ -41,6 +41,8 @@ const LEAD_STATUSES = new Set([
   "cancelled",
 ]);
 
+const leadStatus = (status: string) => ["payment_confirmed", "in_progress", "completed"].includes(status) ? "completed" : status;
+
 const statusTone = (status: string) => {
   if (["completed", "payment_confirmed", "quote_accepted"].includes(status)) return "border-emerald-200 bg-emerald-50 text-emerald-700";
   if (["partner_declined", "partner_response_expired", "cancelled"].includes(status)) return "border-rose-200 bg-rose-50 text-rose-700";
@@ -110,7 +112,7 @@ const VisaSupportLeadsPage = () => {
   const filteredRows = useMemo(() => {
     const needle = search.trim().toLowerCase();
     return rows.filter((row) => {
-      if (status !== "all" && row.status !== status) return false;
+      if (status !== "all" && leadStatus(row.status) !== status) return false;
       if (!needle) return true;
       return [row.caseRef, row.clientSnapshot.fullName, row.clientSnapshot.nationality, row.requestDetails.visaType,
         row.requestDetails.destinationCountry, row.requestDetails.destinationState]
@@ -157,7 +159,7 @@ const VisaSupportLeadsPage = () => {
     { key: "destination", header: "Destination", render: (row) => [row.requestDetails.destinationCountry, row.requestDetails.destinationState].filter(Boolean).join(" · ") || "—" },
     { key: "visa", header: "Visa Type", render: (row) => row.requestDetails.visaType || "—" },
     { key: "date", header: "Received", render: (row) => new Intl.DateTimeFormat("en", { day: "2-digit", month: "short", year: "numeric" }).format(new Date(row.createdAt)) },
-    { key: "status", header: "Status", render: (row) => <StatusChip status={row.status} /> },
+    { key: "status", header: "Status", render: (row) => <StatusChip status={leadStatus(row.status)} /> },
     {
       key: "expires",
       header: "Expires In",
@@ -196,7 +198,7 @@ const VisaSupportLeadsPage = () => {
         searchPlaceholder="Search case, client, destination or visa type..."
         filters={(
           <select value={status} onChange={(event) => setStatus(event.target.value)} className="h-10 rounded-lg border border-slate-200 bg-white px-3 text-[11px] text-slate-600 outline-none focus:border-blue-500">
-            <option value="all">All lead statuses</option><option value="awaiting_partner">Awaiting review</option><option value="accepted_awaiting_quote">Accepted · quote due</option><option value="quote_received">Quote submitted</option><option value="negotiating">Negotiation</option><option value="quote_accepted">Client approved</option><option value="payment_pending">Payment pending</option><option value="payment_confirmed">Payment confirmed</option><option value="in_progress">In progress</option><option value="completed">Completed</option><option value="partner_declined">Declined</option><option value="partner_response_expired">Response expired</option>
+            <option value="all">All lead statuses</option><option value="awaiting_partner">Awaiting review</option><option value="accepted_awaiting_quote">Accepted · quote due</option><option value="quote_received">Quote submitted</option><option value="negotiating">Negotiation</option><option value="quote_accepted">Client approved</option><option value="payment_pending">Payment pending</option><option value="completed">Completed</option><option value="partner_declined">Declined</option><option value="partner_response_expired">Response expired</option>
           </select>
         )}
         emptyIcon={Inbox}
@@ -207,7 +209,7 @@ const VisaSupportLeadsPage = () => {
       {selected ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-4" role="dialog" aria-modal="true" aria-label={`Visa Support case ${selected.caseRef}`}>
           <div className="max-h-[88vh] w-full max-w-2xl overflow-y-auto rounded-2xl bg-white shadow-2xl">
-            <div className="flex items-start justify-between border-b border-slate-100 px-6 py-5"><div><p className="text-[10px] uppercase tracking-widest text-blue-600">Visa Support Lead</p><h2 className="mt-1 text-lg text-slate-900">{selected.caseRef}</h2><div className="mt-2"><StatusChip status={selected.status} /></div></div><button type="button" onClick={() => setSelected(null)} className="flex h-9 w-9 items-center justify-center rounded-lg bg-slate-100 text-slate-500"><X size={17} /></button></div>
+            <div className="flex items-start justify-between border-b border-slate-100 px-6 py-5"><div><p className="text-[10px] uppercase tracking-widest text-blue-600">Visa Support Lead</p><h2 className="mt-1 text-lg text-slate-900">{selected.caseRef}</h2><div className="mt-2"><StatusChip status={leadStatus(selected.status)} /></div></div><button type="button" onClick={() => setSelected(null)} className="flex h-9 w-9 items-center justify-center rounded-lg bg-slate-100 text-slate-500"><X size={17} /></button></div>
             <div className="space-y-5 px-6 py-5">
               <section><h3 className="text-[10px] uppercase tracking-widest text-[#1E3D73]">Destination and request</h3><div className="mt-3 rounded-xl border border-blue-100 bg-blue-50/60 p-4"><p className="text-[9px] uppercase tracking-wider text-blue-600">Destination</p><p className="mt-1 text-[15px] text-[#1E3D73]">{[selected.requestDetails.destinationCountry, selected.requestDetails.destinationState].filter(Boolean).join(" · ") || "Destination not added"}</p><div className="mt-4 grid grid-cols-1 gap-3 text-[11px] sm:grid-cols-3"><p><span className="text-blue-700/60">Visa type</span><br />{selected.requestDetails.visaType || "—"}</p><p><span className="text-blue-700/60">Travelling from</span><br />{selected.requestDetails.originCountry || selected.clientSnapshot.nationality || "—"}</p><p><span className="text-blue-700/60">Travel date</span><br />{selected.requestDetails.travelDate ? new Intl.DateTimeFormat("en", { day: "2-digit", month: "short", year: "numeric" }).format(new Date(selected.requestDetails.travelDate)) : "—"}</p></div><p className="mt-4 border-t border-blue-100 pt-3 text-[11px]"><span className="text-blue-700/60">Client note</span><br />{selected.requestDetails.comments || "No additional note."}</p></div></section>
               <section><h3 className="text-[10px] uppercase tracking-widest text-[#1E3D73]">Traveller summary</h3><div className="mt-3 grid grid-cols-1 gap-3 rounded-xl bg-slate-50 p-4 text-[11px] sm:grid-cols-3"><p><span className="text-slate-400">Primary traveller</span><br />{selected.clientSnapshot.fullName}</p><p><span className="text-slate-400">Nationality</span><br />{selected.clientSnapshot.nationality || "—"}</p><p><span className="text-slate-400">People travelling</span><br />{selected.requestDetails.travellers || "—"}</p></div></section>

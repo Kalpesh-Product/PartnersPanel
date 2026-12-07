@@ -10,6 +10,7 @@ import { PARTNER_SERVICES, isPartnerService, type PartnerService } from "../cons
 import { deleteFileFromS3, uploadFileToS3 } from "../config/s3config.js";
 import { validateStrongPassword } from "../utils/password.js";
 import { reconcilePartnerVisaCommissions } from "../utils/commissionLedger.js";
+import { notificationBus } from "../lib/notificationBus.js";
 
 interface AuthedRequest extends Request {
   partnerId?: string;
@@ -814,4 +815,40 @@ export const markAllNotificationsRead = async (req: AuthedRequest, res: Response
   } catch (error) {
     next(error);
   }
+};
+
+// GET /api/partners/me/notifications/stream
+// Server-Sent Events stream. Pushes a lightweight event when a new notification
+// is created for this partner so the client can alert in real time without
+// polling (and without extra per-request load).
+export const streamNotifications = async (req: AuthedRequest, res: Response) => {
+  res.setHeader("Content-Type", "text/event-stream");
+  res.setHeader("Cache-Control", "no-cache, no-transform");
+  res.setHeader("Connection", "keep-alive");
+  res.setHeader("X-Accel-Buffering", "no"); // disable buffering on nginx/proxies
+  res.flushHeaders?.();
+
+  const partnerId = String(req.partnerId || "");
+  const send = (event: string, data: unknown) => {
+    res.write(`event: ${event}\n`);
+    res.write(`data: ${JSON.stringify(data)}\n\n`);
+  };
+
+  // Initial hello so the client knows the stream is live.
+  send("connected", { ok: true });
+
+  const heartbeat = setInterval(() => {
+    res.write(": ping\n\n");
+  }, 25000);
+
+  const unsubscribe = notificationBus.onNotification(({ partnerId: targetId }) => {
+    if (String(targetId) !== partnerId) return;
+    send("notification", { partnerId: targetId });
+  });
+
+  req.on("close", () => {
+    clearInterval(heartbeat);
+    unsubscribe();
+    res.end();
+  });
 };

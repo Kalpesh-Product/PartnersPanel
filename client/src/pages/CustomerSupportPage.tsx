@@ -55,8 +55,8 @@ const RESOLVED_STATUSES: TicketStatus[] = ["Resolved", "Closed", "Rejected"];
 const ACCEPTED_ATTACHMENT_TYPES = ["image/jpeg", "image/png", "image/webp", "application/pdf", "text/csv"];
 const MAX_ATTACHMENTS = 5;
 const MAX_ATTACHMENT_MB = 5;
-const RAISED_FILTERS = ["All", "Open", "Accepted", "In Progress"];
-const RESOLVED_FILTERS = ["All", "Resolved", "Closed", "Rejected"];
+const RAISED_FILTERS: Array<"All" | TicketStatus> = ["All", "Open", "Accepted", "In Progress"];
+const RESOLVED_FILTERS: Array<"All" | TicketStatus> = ["All", "Resolved", "Closed", "Rejected"];
 
 const statusClass: Record<TicketStatus, string> = {
   Open: "border-amber-200 bg-amber-50 text-amber-700",
@@ -884,22 +884,19 @@ const CustomerSupportPage = ({ modulePage }: { modulePage?: "raised" | "resolved
                 onSearchChange={setSearchQuery}
                 searchPlaceholder="Search tickets..."
                 onRowClick={(ticket) => setSelected(ticket)}
-                filters={
-                  <>
+                filters={(
+                  <select
+                    value={statusFilter}
+                    onChange={(event) => setStatusFilter(event.target.value)}
+                    className="h-10 rounded-lg border font-pmedium border-slate-200 bg-white px-3 text-[11px] text-slate-600 outline-none focus:border-blue-500"
+                  >
                     {activeFilters.map((status) => (
-                      <button
-                        key={status}
-                        type="button"
-                        onClick={() => setStatusFilter(status)}
-                        className={`whitespace-nowrap rounded-lg px-3 py-2 text-[11px] font-pmedium transition ${
-                          statusFilter === status ? "bg-[#2563EB] text-white shadow-sm" : "bg-slate-100 text-slate-500 hover:bg-slate-200/70"
-                        }`}
-                      >
-                        {status === "Open" ? "Raised" : status}
-                      </button>
+                      <option key={status} value={status}>
+                        {status === "All" ? "All statuses" : statusLabel(status)}
+                      </option>
                     ))}
-                  </>
-                }
+                  </select>
+                )}
                 toolbarActions={
                   activeTab === "raised" ? (
                     <button

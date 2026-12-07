@@ -90,7 +90,7 @@ export const updatePartnerAdmin = async (req: Request, res: Response, next: Next
     if (responseTimeMinutes === null || typeof responseTimeMinutes === "number") update.responseTimeMinutes = responseTimeMinutes;
     if (typeof leadsClosed === "number") update.leadsClosed = leadsClosed;
 
-    const partner = await Partner.findByIdAndUpdate(req.params.id, update, { new: true })
+    const partner = await Partner.findByIdAndUpdate(req.params.id, update, { returnDocument: "after" })
       .select("-password -refreshToken -failedLoginAttempts -lockUntil");
     if (!partner) return res.status(404).json({ message: "Partner not found." });
 

@@ -2,6 +2,7 @@ import crypto from "crypto";
 import type { NextFunction, Request, Response } from "express";
 import mongoose from "mongoose";
 import Partner from "../models/Partner.js";
+import { notificationBus } from "../lib/notificationBus.js";
 import PartnerServiceCase, {
   PARTNER_CASE_STATUSES,
   type PartnerCaseStatus,
@@ -11,6 +12,7 @@ import VisaApplication, {
   VISA_DOCUMENT_STATUSES,
   type VisaDocumentStatus,
   type VisaApplicationStatus,
+  type VisaQuestionType,
 } from "../models/VisaApplication.js";
 import { getOrCreatePartnerPlanSettings } from "../models/PartnerPlanSettings.js";
 import { PARTNER_SERVICES, type PartnerService } from "../constants/partnerServices.js";
@@ -137,6 +139,92 @@ const DEFAULT_VISA_DOCUMENTS = [
   { key: "previous_visas", name: "Previous visas and travel history", category: "Travel history", required: false },
 ] as const;
 
+type QuestionnaireDefinition = {
+  key: string;
+  section: string;
+  label: string;
+  helpText?: string;
+  type: VisaQuestionType;
+  required: boolean;
+  options?: string[];
+  source?: "system" | "destination" | "partner";
+};
+
+const question = (definition: QuestionnaireDefinition) => ({
+  ...definition,
+  helpText: definition.helpText || "",
+  options: definition.options || [],
+  source: definition.source || "system",
+  answer: null,
+});
+
+const visaQuestionnaireFor = (visaTypeValue: string, destinationCountryValue: string) => {
+  const visaType = normalize(visaTypeValue);
+  const destination = clean(destinationCountryValue, 120) || "the destination country";
+  const common = [
+    question({ key: "marital_status", section: "Personal background", label: "Marital status", type: "select", required: true, options: ["Single", "Married", "Divorced", "Widowed", "Separated", "Other"] }),
+    question({ key: "current_occupation", section: "Personal background", label: "Current occupation", type: "text", required: true }),
+    question({ key: "residential_address", section: "Personal background", label: "Current residential address", type: "textarea", required: true }),
+    question({ key: "previous_refusals", section: "Travel and compliance", label: "Have you ever had a visa refused, cancelled or revoked?", type: "boolean", required: true }),
+    question({ key: "refusal_details", section: "Travel and compliance", label: "Previous refusal details, if applicable", helpText: "Include the country, year and stated reason.", type: "textarea", required: false }),
+    question({ key: "criminal_declaration", section: "Travel and compliance", label: "Do you have any criminal convictions or pending charges?", type: "boolean", required: true }),
+    question({ key: "medical_declaration", section: "Travel and compliance", label: "Do you have a medical condition that may affect this application?", type: "boolean", required: true }),
+    question({ key: "previous_destination_visit", section: "Destination history", label: `Have you previously visited ${destination}?`, type: "boolean", required: true, source: "destination" }),
+    question({ key: "previous_destination_visa", section: "Destination history", label: `Previous ${destination} visa or visit details, if applicable`, type: "textarea", required: false, source: "destination" }),
+  ];
+
+  let specific: ReturnType<typeof question>[];
+  if (/study|student|education/.test(visaType)) {
+    specific = [
+      question({ key: "institution_name", section: "Study details", label: "Education institution", type: "text", required: true }),
+      question({ key: "course_name", section: "Study details", label: "Course or programme", type: "text", required: true }),
+      question({ key: "course_start_date", section: "Study details", label: "Course start date", type: "date", required: true }),
+      question({ key: "study_funding", section: "Study details", label: "How will tuition and living costs be funded?", type: "textarea", required: true }),
+    ];
+  } else if (/work|employment|job/.test(visaType)) {
+    specific = [
+      question({ key: "employer_name", section: "Employment details", label: "Employer or sponsoring company", type: "text", required: true }),
+      question({ key: "job_title", section: "Employment details", label: "Job title", type: "text", required: true }),
+      question({ key: "contract_start", section: "Employment details", label: "Expected employment start date", type: "date", required: true }),
+      question({ key: "work_authorization_reference", section: "Employment details", label: "Work permit or sponsorship reference, if available", type: "text", required: false }),
+    ];
+  } else if (/business|conference|commercial/.test(visaType)) {
+    specific = [
+      question({ key: "company_name", section: "Business visit", label: "Your employer or business", type: "text", required: true }),
+      question({ key: "host_organization", section: "Business visit", label: `Host organization in ${destination}`, type: "text", required: true }),
+      question({ key: "business_purpose", section: "Business visit", label: "Purpose and planned business activities", type: "textarea", required: true }),
+      question({ key: "business_expense_payer", section: "Business visit", label: "Who will pay for this trip?", type: "select", required: true, options: ["Applicant", "Employer", "Host organization", "Other sponsor"] }),
+    ];
+  } else if (/family|friend|visit/.test(visaType)) {
+    specific = [
+      question({ key: "host_name", section: "Host details", label: "Host's full name", type: "text", required: true }),
+      question({ key: "host_relationship", section: "Host details", label: "Relationship to the host", type: "text", required: true }),
+      question({ key: "host_status", section: "Host details", label: `Host's immigration status in ${destination}`, type: "text", required: true }),
+      question({ key: "host_address", section: "Host details", label: "Host's residential address", type: "textarea", required: true }),
+    ];
+  } else if (/transit/.test(visaType)) {
+    specific = [
+      question({ key: "onward_destination", section: "Transit details", label: "Final onward destination", type: "text", required: true }),
+      question({ key: "onward_booking", section: "Transit details", label: "Onward travel booking reference", type: "text", required: true }),
+      question({ key: "onward_entry_permission", section: "Transit details", label: "Do you hold permission to enter the onward destination?", type: "boolean", required: true }),
+    ];
+  } else if (/medical|treatment/.test(visaType)) {
+    specific = [
+      question({ key: "medical_provider", section: "Medical visit", label: "Hospital or medical provider", type: "text", required: true }),
+      question({ key: "treatment_summary", section: "Medical visit", label: "Treatment or consultation summary", type: "textarea", required: true }),
+      question({ key: "medical_appointment_date", section: "Medical visit", label: "Appointment or treatment start date", type: "date", required: true }),
+      question({ key: "medical_expense_payer", section: "Medical visit", label: "Who will pay the medical and travel costs?", type: "text", required: true }),
+    ];
+  } else {
+    specific = [
+      question({ key: "employment_details", section: "Visit details", label: "Employment or business details", type: "textarea", required: true }),
+      question({ key: "accommodation_plan", section: "Visit details", label: `Accommodation plan in ${destination}`, type: "textarea", required: true }),
+      question({ key: "daily_itinerary", section: "Visit details", label: "Planned activities or itinerary", type: "textarea", required: true }),
+    ];
+  }
+  return [...common, ...specific];
+};
+
 const ensureVisaApplicationsForCase = async (
   record: any,
   actor: "client" | "partner" | "system",
@@ -188,6 +276,7 @@ const ensureVisaApplicationsForCase = async (
               requestedAt: null,
               submittedAt: null,
             })),
+            questionnaire: visaQuestionnaireFor(record.requestDetails.visaType || "", record.requestDetails.destinationCountry || ""),
             timeline: [applicationTimeline("application_started", actor, actorId, `${reference} created for ${applicantName}.`)],
           },
         },
@@ -197,6 +286,23 @@ const ensureVisaApplicationsForCase = async (
   });
 
   await VisaApplication.bulkWrite(operations);
+  await VisaApplication.updateMany(
+    {
+      caseRef: record.caseRef,
+      $or: [
+        { questionnaire: { $exists: false } },
+        { questionnaire: { $size: 0 } },
+      ],
+    },
+    {
+      $set: {
+        questionnaire: visaQuestionnaireFor(
+          record.requestDetails.visaType || "",
+          record.requestDetails.destinationCountry || "",
+        ),
+      },
+    },
+  );
   record.status = "in_progress";
   record.waitingOn = "client";
   if (existingCount === 0) {
@@ -220,6 +326,26 @@ const optionalDate = (value: unknown, label: string) => {
   const parsed = new Date(String(value));
   if (Number.isNaN(parsed.getTime())) throw new Error(`Enter a valid ${label}.`);
   return parsed;
+};
+
+const questionHasAnswer = (question: any) => question.type === "boolean"
+  ? typeof question.answer === "boolean"
+  : clean(question.answer, 4000).length > 0;
+
+const normalizedQuestionAnswer = (question: any, value: unknown) => {
+  if (value === null || value === undefined || value === "") return null;
+  if (question.type === "boolean") {
+    if (value !== true && value !== false) throw new Error(`Answer ${question.label} with Yes or No.`);
+    return value;
+  }
+  const answer = clean(value, question.type === "textarea" ? 4000 : 500);
+  if (question.type === "select" && answer && !(question.options || []).includes(answer)) {
+    throw new Error(`Choose a valid answer for ${question.label}.`);
+  }
+  if (question.type === "date" && answer && Number.isNaN(new Date(answer).getTime())) {
+    throw new Error(`Enter a valid date for ${question.label}.`);
+  }
+  return answer || null;
 };
 
 const safeVisaApplicationForClient = (application: any) => {
@@ -265,6 +391,15 @@ const partnerCard = (partner: any, service: PartnerService, assignment?: any) =>
 
 const findOwnedCase = (caseRefValue: string, nomadUserId: string) =>
   PartnerServiceCase.findOne({ caseRef: caseRefValue.toUpperCase(), nomadUserId });
+
+const syncApplicationDocument = async (documentRequest: any, update: Record<string, unknown>) => {
+  if (!documentRequest?.applicationRef || !documentRequest?.documentKey) return;
+  const set = Object.fromEntries(Object.entries(update).map(([key, value]) => [`documentChecklist.$.${key}`, value]));
+  await VisaApplication.updateOne(
+    { applicationRef: documentRequest.applicationRef, "documentChecklist.key": documentRequest.documentKey },
+    { $set: set },
+  );
+};
 
 const partnerSafeCase = (record: any) => {
   const value = typeof record?.toObject === "function" ? record.toObject() : { ...record };
@@ -499,7 +634,7 @@ export const getNomadsCase = async (req: Request, res: Response, next: NextFunct
     if (!record) return res.status(404).json({ message: "Partner case not found." });
     await expireCaseAssignment(record);
     await expireQuoteDeadline(record);
-    if (record.service === "visaPartner" && record.status === "payment_confirmed" && record.selectedPartnerId) {
+    if (record.service === "visaPartner" && ["payment_confirmed", "in_progress"].includes(record.status) && record.selectedPartnerId) {
       await ensureVisaApplicationsForCase(record, "system", "");
     }
     await syncPartnerContactSnapshot(record);
@@ -661,6 +796,7 @@ export const selectPartnerForNomadsCase = async (req: Request, res: Response, ne
       createdAt: new Date(),
     });
     await Promise.all([record.save(), partner.save()]);
+    notificationBus.emitNotification(String(partner._id));
     if (partner.email) {
       const email = buildNewLeadEmail({
         companyName: record.partnerSnapshot.companyName,
@@ -764,6 +900,7 @@ export const decideNomadsCaseQuote = async (req: Request, res: Response, next: N
         });
       }
       await Promise.all([record.save(), partner?.save()]);
+      if (partner) notificationBus.emitNotification(String(partner._id));
       sendPartnerCaseEmail(
         record,
         "Client sent a counter-offer",
@@ -908,6 +1045,7 @@ export const createNomadsCasePaymentLink = async (req: Request, res: Response, n
         currency: quote.currency,
         platformFeePercent: quote.platformFeePercent || 0,
         partnerPayoutAmount: quote.partnerPayoutAmount || quote.totalAmount || quote.amount,
+        returnBaseUrl: clean(req.body?.returnBaseUrl, 500),
       }),
     });
     const masterPayload = (await masterResponse.json().catch(() => ({}))) as { message?: string; paymentLinkUrl?: string };
@@ -987,6 +1125,7 @@ export const confirmNomadsCasePayment = async (req: Request, res: Response, next
           createdAt: new Date(),
         });
         await partner.save();
+        notificationBus.emitNotification(String(partner._id));
       }
     }
 
@@ -1002,7 +1141,7 @@ export const confirmNomadsCasePayment = async (req: Request, res: Response, next
   }
 };
 
-export const submitNomadsCaseDocument = async (req: Request, res: Response, next: NextFunction) => {
+export const uploadNomadsCaseDocument = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const nomadUserId = clean(req.body?.nomadUserId, 120);
     const requestId = routeParam(req.params.requestId);
@@ -1017,22 +1156,80 @@ export const submitNomadsCaseDocument = async (req: Request, res: Response, next
 
     const documentRequest = record.documentRequests.find((item) => String((item as any)._id) === requestId);
     if (!documentRequest) return res.status(404).json({ message: "Document request not found." });
-    if (!["requested", "reupload_requested"].includes(documentRequest.status)) {
-      return res.status(409).json({ message: "This document has already been submitted." });
+    if (!["requested", "reupload_requested", "uploaded"].includes(documentRequest.status)) {
+      return res.status(409).json({ message: "This document is already locked for partner review." });
     }
 
+    const replacedFileUrl = documentRequest.fileUrl || "";
     documentRequest.fileUrl = fileUrl;
     documentRequest.fileName = fileName;
-    documentRequest.status = "submitted";
-    documentRequest.submittedAt = new Date();
-    documentRequest.reviewedAt = null;
-    documentRequest.reviewNote = "";
+    documentRequest.status = "uploaded";
+    documentRequest.submittedAt = null;
     record.timeline.push(
-      timeline("document_submitted", "client", nomadUserId, `${documentRequest.name} uploaded by the client.`, {
+      timeline("document_draft_uploaded", "client", nomadUserId, `${documentRequest.name} saved as a client draft.`, {
         requestId,
         name: documentRequest.name,
       }),
     );
+    await record.save();
+    const visaApplications = (await applicationsForCase(record.caseRef)).map(safeVisaApplicationForClient);
+    return res.status(200).json({
+      message: "Document saved as a draft.",
+      data: { ...clientSafeCase(record), visaApplications },
+      replacedFileUrl,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const removeNomadsCaseDocumentDraft = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const nomadUserId = clean(req.body?.nomadUserId, 120);
+    const requestId = routeParam(req.params.requestId);
+    if (!nomadUserId || !requestId) return res.status(400).json({ message: "Nomads user and document request are required." });
+    const record = await findOwnedCase(routeParam(req.params.caseRef), nomadUserId);
+    if (!record) return res.status(404).json({ message: "Partner case not found." });
+    const documentRequest = record.documentRequests.find((item) => String((item as any)._id) === requestId);
+    if (!documentRequest) return res.status(404).json({ message: "Document request not found." });
+    if (documentRequest.status !== "uploaded") return res.status(409).json({ message: "Only a draft upload can be removed." });
+
+    const removedFileUrl = documentRequest.fileUrl || "";
+    documentRequest.fileUrl = "";
+    documentRequest.fileName = "";
+    documentRequest.status = documentRequest.reviewNote ? "reupload_requested" : "requested";
+    documentRequest.submittedAt = null;
+    record.timeline.push(timeline("document_draft_removed", "client", nomadUserId, `${documentRequest.name} draft removed.`, { requestId, name: documentRequest.name }));
+    await record.save();
+    const visaApplications = (await applicationsForCase(record.caseRef)).map(safeVisaApplicationForClient);
+    return res.status(200).json({
+      message: "Draft document removed.",
+      data: { ...clientSafeCase(record), visaApplications },
+      removedFileUrl,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const submitNomadsCaseDocument = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const nomadUserId = clean(req.body?.nomadUserId, 120);
+    const requestId = routeParam(req.params.requestId);
+    if (!nomadUserId || !requestId) return res.status(400).json({ message: "Nomads user and document request are required." });
+    const record = await findOwnedCase(routeParam(req.params.caseRef), nomadUserId);
+    if (!record) return res.status(404).json({ message: "Partner case not found." });
+    const documentRequest = record.documentRequests.find((item) => String((item as any)._id) === requestId);
+    if (!documentRequest) return res.status(404).json({ message: "Document request not found." });
+    if (documentRequest.status !== "uploaded" || !documentRequest.fileUrl) {
+      return res.status(409).json({ message: "Upload and review the document before submitting it." });
+    }
+
+    documentRequest.status = "submitted";
+    documentRequest.submittedAt = new Date();
+    documentRequest.reviewedAt = null;
+    documentRequest.reviewNote = "";
+    record.timeline.push(timeline("document_submitted", "client", nomadUserId, `${documentRequest.name} submitted by the client.`, { requestId, name: documentRequest.name }));
     const partner = record.selectedPartnerId ? await Partner.findById(record.selectedPartnerId) : null;
     if (partner) {
       partner.notifications.push({
@@ -1045,9 +1242,23 @@ export const submitNomadsCaseDocument = async (req: Request, res: Response, next
         createdAt: new Date(),
       });
     }
-    await Promise.all([record.save(), partner?.save()]);
+    await Promise.all([
+      record.save(),
+      partner?.save(),
+      syncApplicationDocument(documentRequest, {
+        status: "received",
+        fileUrl: documentRequest.fileUrl,
+        fileName: documentRequest.fileName,
+        submittedAt: documentRequest.submittedAt,
+      }),
+    ]);
+    if (partner) notificationBus.emitNotification(String(partner._id));
     sendPartnerCaseEmail(record, "Client uploaded a document", "Document review", `${documentRequest.name} is ready for your review.`, true);
-    return res.status(200).json({ message: "Document uploaded successfully.", data: clientSafeCase(record) });
+    const visaApplications = (await applicationsForCase(record.caseRef)).map(safeVisaApplicationForClient);
+    return res.status(200).json({
+      message: "Document submitted to your partner.",
+      data: { ...clientSafeCase(record), visaApplications },
+    });
   } catch (error) {
     next(error);
   }
@@ -1078,7 +1289,7 @@ export const getMyCase = async (req: AuthedRequest, res: Response, next: NextFun
     if (!record) return res.status(404).json({ message: "Partner case not found." });
     await expireCaseAssignment(record);
     await expireQuoteDeadline(record);
-    if (record.service === "visaPartner" && record.status === "payment_confirmed" && record.selectedPartnerId) {
+    if (record.service === "visaPartner" && ["payment_confirmed", "in_progress"].includes(record.status) && record.selectedPartnerId) {
       await ensureVisaApplicationsForCase(record, "system", "");
     }
     const visaApplications = record.service === "visaPartner"
@@ -1204,6 +1415,9 @@ export const updateNomadsVisaApplicationIntake = async (req: Request, res: Respo
     const reference = routeParam(req.params.applicationRef).toUpperCase();
     const application = await VisaApplication.findOne({ applicationRef: reference, nomadUserId });
     if (!application) return res.status(404).json({ message: "Visa application not found." });
+    if (application.clientIntake?.status === "submitted") {
+      return res.status(409).json({ message: "This application was submitted and can no longer be edited unless the partner requests changes." });
+    }
     if (["submitted", "under_review", "approved", "rejected", "withdrawn", "completed"].includes(application.status)) {
       return res.status(409).json({ message: "This application has already been submitted to the authority and can no longer be edited here." });
     }
@@ -1246,6 +1460,14 @@ export const updateNomadsVisaApplicationIntake = async (req: Request, res: Respo
       return res.status(400).json({ message: "Intended departure must be after intended arrival." });
     }
 
+    if (Array.isArray(req.body?.questionnaireAnswers)) {
+      const answers = new Map(req.body.questionnaireAnswers.slice(0, 100).map((entry: any) => [clean(entry?.key, 120), entry?.answer]));
+      application.questionnaire.forEach((questionItem: any) => {
+        if (!answers.has(questionItem.key)) return;
+        questionItem.answer = normalizedQuestionAnswer(questionItem, answers.get(questionItem.key));
+      });
+    }
+
     application.set("clientIntake.informationConfirmed", Boolean(consent.informationConfirmed));
     application.set("clientIntake.consentToProcess", Boolean(consent.consentToProcess));
     application.set("clientIntake.representationAuthorized", Boolean(consent.representationAuthorized));
@@ -1259,7 +1481,7 @@ export const updateNomadsVisaApplicationIntake = async (req: Request, res: Respo
     const visaApplications = (await applicationsForCase(record.caseRef)).map(safeVisaApplicationForClient);
     return res.status(200).json({ message: "Application draft saved.", data: { ...clientSafeCase(record), visaApplications } });
   } catch (error) {
-    if (error instanceof Error && /^Enter/.test(error.message)) return res.status(400).json({ message: error.message });
+    if (error instanceof Error && /^(Enter|Choose|Answer)/.test(error.message)) return res.status(400).json({ message: error.message });
     next(error);
   }
 };
@@ -1270,12 +1492,15 @@ export const submitNomadsVisaApplicationIntake = async (req: Request, res: Respo
     const reference = routeParam(req.params.applicationRef).toUpperCase();
     const application = await VisaApplication.findOne({ applicationRef: reference, nomadUserId });
     if (!application) return res.status(404).json({ message: "Visa application not found." });
+    if (application.clientIntake?.status === "submitted") {
+      return res.status(409).json({ message: "This application has already been submitted." });
+    }
     if (!["intake_pending", "documents_pending", "documents_under_review", "additional_documents_required"].includes(application.status)) {
       return res.status(409).json({ message: "This application intake can no longer be submitted." });
     }
 
     const missing = [
-      !application.applicantSnapshot?.fullName && "full name",
+      (!application.applicantSnapshot?.fullName || /^Applicant\s+\d+$/i.test(application.applicantSnapshot.fullName)) && "full name",
       !application.applicantSnapshot?.dateOfBirth && "date of birth",
       !application.applicantSnapshot?.nationality && "nationality",
       !application.applicantSnapshot?.countryOfResidence && "country of residence",
@@ -1286,7 +1511,9 @@ export const submitNomadsVisaApplicationIntake = async (req: Request, res: Respo
       !application.travelPlan?.purposeOfTravel && "purpose of travel",
       !application.travelPlan?.intendedArrival && "intended arrival",
       !application.travelPlan?.intendedDeparture && "intended departure",
+      application.travelPlan?.entriesRequested === "not_set" && "entry type",
       !application.travelPlan?.fundingSource && "funding source",
+      ...(application.questionnaire || []).filter((questionItem: any) => questionItem.required && !questionHasAnswer(questionItem)).map((questionItem: any) => questionItem.label),
     ].filter(Boolean);
     if (missing.length) return res.status(409).json({ message: `Complete these details first: ${missing.join(", ")}.` });
     if (!application.clientIntake?.informationConfirmed || !application.clientIntake?.consentToProcess) {
@@ -1323,6 +1550,7 @@ export const submitNomadsVisaApplicationIntake = async (req: Request, res: Respo
       });
     }
     await Promise.all([application.save(), record.save(), partner?.save()]);
+    if (partner) notificationBus.emitNotification(String(partner._id));
     sendPartnerCaseEmail(record, "Client application submitted", "Action required", `${application.applicationRef} is ready for your review and document requirements.`, true);
     const visaApplications = (await applicationsForCase(record.caseRef)).map(safeVisaApplicationForClient);
     return res.status(200).json({ message: "Application sent to your Visa Support partner.", data: { ...clientSafeCase(record), visaApplications } });
@@ -1368,8 +1596,9 @@ export const updateMyVisaApplication = async (req: AuthedRequest, res: Response,
     const reference = routeParam(req.params.applicationRef).toUpperCase();
     const nextStatus = clean(req.body?.status, 80).toLowerCase();
     const sendDocumentRequests = Boolean(req.body?.sendDocumentRequests);
+    const sendQuestionRequests = Boolean(req.body?.sendQuestionRequests);
     const note = clean(req.body?.note, 1000);
-    if (!sendDocumentRequests && !isVisaApplicationStatus(nextStatus)) {
+    if (!sendDocumentRequests && !sendQuestionRequests && !isVisaApplicationStatus(nextStatus)) {
       return res.status(400).json({ message: "Choose a valid Visa application status." });
     }
     if (["applicantSnapshot", "passport", "travelPlan", "clientIntake"].some((field) => Object.hasOwn(req.body || {}, field))) {
@@ -1383,6 +1612,7 @@ export const updateMyVisaApplication = async (req: AuthedRequest, res: Response,
     }
     const targetStatus: VisaApplicationStatus = sendDocumentRequests
       ? ["submitted", "under_review"].includes(application.status) ? "additional_documents_required" : "documents_pending"
+      : sendQuestionRequests ? application.status
       : nextStatus as VisaApplicationStatus;
     if (application.status !== targetStatus && !VISA_APPLICATION_TRANSITIONS[application.status].includes(targetStatus)) {
       return res.status(409).json({
@@ -1517,6 +1747,40 @@ export const updateMyVisaApplication = async (req: AuthedRequest, res: Response,
         application.set("clientIntake.status", "changes_requested");
       }
     }
+    if (Array.isArray(req.body?.questionnaire)) {
+      const incomingQuestions = req.body.questionnaire.slice(0, 80);
+      const existingQuestions = application.questionnaire || [];
+      const questionnaire = incomingQuestions.map((incoming: any, index: number) => {
+        const incomingKey = clean(incoming.key || `partner_${Date.now()}_${index}`, 120);
+        const existing = existingQuestions.find((entry: any) => entry.key === incomingKey);
+        if (existing && existing.source !== "partner") {
+          const existingDocument = existing as any;
+          return existingDocument.toObject ? existingDocument.toObject() : existingDocument;
+        }
+        const type = clean(incoming.type || existing?.type || "text", 30) as VisaQuestionType;
+        if (!["text", "textarea", "select", "date", "boolean"].includes(type)) throw new Error(`Choose a valid type for question ${index + 1}.`);
+        const label = clean(incoming.label || existing?.label, 300);
+        if (!label) throw new Error(`Question ${index + 1} needs a label.`);
+        const options = type === "select" ? stringList(incoming.options || existing?.options, 20) : [];
+        if (type === "select" && options.length < 2) throw new Error(`Question ${index + 1} needs at least two options.`);
+        return {
+          key: incomingKey.startsWith("partner_") ? incomingKey : `partner_${incomingKey}`,
+          section: clean(incoming.section || existing?.section || "Partner questions", 120),
+          label,
+          helpText: clean(incoming.helpText || existing?.helpText, 500),
+          type,
+          required: Boolean(incoming.required),
+          options,
+          source: "partner",
+          answer: existing?.answer ?? null,
+        };
+      });
+      existingQuestions.forEach((existing: any) => {
+        if (questionnaire.some((entry: any) => entry.key === existing.key || entry.key === `partner_${existing.key}`)) return;
+        if (existing.source !== "partner" || questionHasAnswer(existing)) questionnaire.push(existing.toObject ? existing.toObject() : existing);
+      });
+      application.set("questionnaire", questionnaire);
+    }
     if (Object.hasOwn(req.body || {}, "internalNotes")) application.internalNotes = clean(req.body.internalNotes, 4000);
 
     const birthDate = application.applicantSnapshot?.dateOfBirth;
@@ -1579,10 +1843,17 @@ export const updateMyVisaApplication = async (req: AuthedRequest, res: Response,
       });
     }
 
+    const unansweredPartnerQuestions = (application.questionnaire || []).filter((questionItem: any) => questionItem.source === "partner" && questionItem.required && !questionHasAnswer(questionItem));
+    if (sendQuestionRequests && !unansweredPartnerQuestions.length) {
+      return res.status(409).json({ message: "Add at least one unanswered required partner question before sending." });
+    }
+    if (sendQuestionRequests) application.set("clientIntake.status", "changes_requested");
+
     application.status = targetStatus;
     const statusChanged = previousStatus !== targetStatus;
     application.lastUpdate = sendDocumentRequests
       ? `Document requirements sent: ${newlyRequestedDocuments.map((document) => document.name).join(", ")}.`
+      : sendQuestionRequests ? `Additional questions sent: ${unansweredPartnerQuestions.map((questionItem: any) => questionItem.label).join(", ")}.`
       : note || (statusChanged
       ? `Application moved to ${targetStatus.replaceAll("_", " ")}.`
       : application.lastUpdate || "Application details saved.");
@@ -1596,21 +1867,45 @@ export const updateMyVisaApplication = async (req: AuthedRequest, res: Response,
     }
     if (targetStatus === "completed") application.completedAt = new Date();
     application.timeline.push(applicationTimeline(
-      sendDocumentRequests ? "document_requirements_sent" : statusChanged ? "application_status_changed" : "application_saved",
+      sendDocumentRequests ? "document_requirements_sent" : sendQuestionRequests ? "additional_questions_sent" : statusChanged ? "application_status_changed" : "application_saved",
       "partner",
       String(req.partnerId || ""),
-      sendDocumentRequests ? application.lastUpdate : note || (statusChanged ? application.lastUpdate : "Application workspace updated."),
+      sendDocumentRequests || sendQuestionRequests ? application.lastUpdate : note || (statusChanged ? application.lastUpdate : "Application workspace updated."),
       { previousStatus, status: targetStatus, documentKeys: newlyRequestedDocuments.map((document) => document.key) },
     ));
 
     const record = await PartnerServiceCase.findOne({ caseRef: application.caseRef, selectedPartnerId: req.partnerId });
     if (!record) return res.status(404).json({ message: "Partner case not found." });
     record.status = "in_progress";
+    if (sendDocumentRequests) {
+      const existingKeys = new Set(record.documentRequests.map((document: any) => `${document.applicationRef}:${document.documentKey}`));
+      newlyRequestedDocuments.forEach((document: any) => {
+        const requestKey = `${application.applicationRef}:${document.key}`;
+        if (existingKeys.has(requestKey)) return;
+        record.documentRequests.push({
+          applicationRef: application.applicationRef,
+          documentKey: document.key,
+          name: document.name,
+          category: document.category || "Supporting evidence",
+          instructions: document.note || "",
+          required: document.required !== false,
+          deadline: null,
+          status: "requested",
+          requestedById: String(req.partnerId || ""),
+          requestedAt: document.requestedAt || new Date(),
+          fileUrl: "",
+          fileName: "",
+          submittedAt: null,
+          reviewedAt: null,
+          reviewNote: "",
+        });
+      });
+    }
     const clientChangesRequested = application.clientIntake?.status === "changes_requested";
-    record.waitingOn = sendDocumentRequests || clientChangesRequested || ["documents_pending", "additional_documents_required"].includes(targetStatus) ? "client" : "partner";
-    if (statusChanged || note || sendDocumentRequests) {
+    record.waitingOn = sendDocumentRequests || sendQuestionRequests || clientChangesRequested || ["documents_pending", "additional_documents_required"].includes(targetStatus) ? "client" : "partner";
+    if (statusChanged || note || sendDocumentRequests || sendQuestionRequests) {
       record.timeline.push(timeline(
-        sendDocumentRequests ? "document_requirements_sent" : statusChanged ? "visa_application_status_changed" : "visa_application_update",
+        sendDocumentRequests ? "document_requirements_sent" : sendQuestionRequests ? "additional_questions_sent" : statusChanged ? "visa_application_status_changed" : "visa_application_update",
         "partner",
         String(req.partnerId || ""),
         `${application.applicationRef}: ${application.lastUpdate}`,
@@ -1619,7 +1914,7 @@ export const updateMyVisaApplication = async (req: AuthedRequest, res: Response,
     }
 
     await Promise.all([application.save(), record.save()]);
-    if ((statusChanged || note || sendDocumentRequests) && record.clientSnapshot.email) {
+    if ((statusChanged || note || sendDocumentRequests || sendQuestionRequests) && record.clientSnapshot.email) {
       const email = buildVisaApplicationUpdateEmail({
         clientName: record.clientSnapshot.fullName,
         caseRef: record.caseRef,
@@ -1638,7 +1933,7 @@ export const updateMyVisaApplication = async (req: AuthedRequest, res: Response,
       data: { ...partnerSafeCase(record), visaApplications },
     });
   } catch (error) {
-    if (error instanceof Error && /^(Enter|Choose|Document)/.test(error.message)) {
+    if (error instanceof Error && /^(Enter|Choose|Document|Question)/.test(error.message)) {
       return res.status(400).json({ message: error.message });
     }
     next(error);
@@ -2060,7 +2355,15 @@ export const reviewMyCaseDocument = async (req: AuthedRequest, res: Response, ne
         { requestId: String((documentRequest as any)._id), name: documentRequest.name },
       ),
     );
-    await record.save();
+    await Promise.all([
+      record.save(),
+      syncApplicationDocument(documentRequest, {
+        status: action === "approve" ? "accepted" : "revision_required",
+        fileUrl: documentRequest.fileUrl,
+        fileName: documentRequest.fileName,
+        submittedAt: documentRequest.submittedAt,
+      }),
+    ]);
     sendClientCaseEmail(
       record,
       action === "approve" ? "Document approved" : "Document needs to be uploaded again",
@@ -2102,22 +2405,24 @@ export const submitNomadsCaseReview = async (req: Request, res: Response, next: 
     if (record.status !== "completed" || !record.selectedPartnerId) {
       return res.status(409).json({ message: "A review can be submitted after the service is completed." });
     }
+    if (record.serviceReview) {
+      return res.status(409).json({ message: "This review has already been submitted and cannot be changed." });
+    }
 
     const now = new Date();
-    const isUpdate = Boolean(record.serviceReview);
     record.serviceReview = {
       rating,
       review,
       submittedByUserId: nomadUserId,
-      submittedAt: record.serviceReview?.submittedAt || now,
+      submittedAt: now,
       updatedAt: now,
     };
     record.timeline.push(
       timeline(
-        isUpdate ? "service_review_updated" : "service_review_submitted",
+        "service_review_submitted",
         "client",
         nomadUserId,
-        `${rating}-star service review ${isUpdate ? "updated" : "submitted"}.`,
+        `${rating}-star service review submitted.`,
         { rating },
       ),
     );
@@ -2127,7 +2432,7 @@ export const submitNomadsCaseReview = async (req: Request, res: Response, next: 
     const partner = await Partner.findById(record.selectedPartnerId);
     if (partner) {
       partner.notifications.push({
-        title: isUpdate ? "Client updated a review" : "New client review",
+        title: "New client review",
         description: `${record.clientSnapshot.fullName} rated case ${record.caseRef} ${rating} out of 5 stars.`,
         category: "review",
         isActionRequired: false,
@@ -2136,23 +2441,24 @@ export const submitNomadsCaseReview = async (req: Request, res: Response, next: 
         createdAt: now,
       });
       await partner.save();
+      notificationBus.emitNotification(String(partner._id));
     }
     sendPartnerCaseEmail(
       record,
-      isUpdate ? "A client updated their WONO review" : "You received a new WONO review",
+      "You received a new WONO review",
       `${rating} out of 5 stars`,
       review,
       false,
     );
     sendClientCaseEmail(
       record,
-      isUpdate ? "Your WONO review was updated" : "Thanks for reviewing your partner",
+      "Thanks for reviewing your partner",
       `${rating} out of 5 stars`,
       "Your feedback is now attached to this completed case and visible to the partner and WONO team.",
     );
 
-    return res.status(isUpdate ? 200 : 201).json({
-      message: isUpdate ? "Your review was updated." : "Thank you. Your review was shared with the partner.",
+    return res.status(201).json({
+      message: "Thank you. Your review was shared with the partner.",
       data: clientSafeCase(record),
     });
   } catch (error) {

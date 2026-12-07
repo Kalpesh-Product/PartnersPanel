@@ -129,7 +129,7 @@ export const updateSupportTicketAdmin = async (req: any, res: Response, next: Ne
       updates.resolvedByName = clean(req.body?.resolvedByName, 120);
       updates.resolvedByEmail = clean(req.body?.resolvedByEmail, 160).toLowerCase();
     }
-    const data = await PartnerSupportTicket.findByIdAndUpdate(req.params.id, { $set: updates }, { new: true });
+    const data = await PartnerSupportTicket.findByIdAndUpdate(req.params.id, { $set: updates }, { returnDocument: "after" });
     if (!data) return res.status(404).json({ message: "Support ticket not found." });
     res.json({ message: "Support ticket updated.", data });
   } catch (error) { next(error); }

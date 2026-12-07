@@ -354,7 +354,11 @@ const PartnerAnalyticsCharts = ({ data }: { data: PartnerDashboardAnalytics }) =
     chart: { type: "bar", toolbar: { show: false }, fontFamily: "Poppins-SemiBold" },
     colors: ["#7C3AED", "#2563EB", "#F59E0B", "#10B981"],
     plotOptions: { bar: { borderRadius: 4, columnWidth: "48%" } },
-    dataLabels: { enabled: false },
+    dataLabels: {
+      enabled: true,
+      formatter: (value) => String(Math.round(Number(value))),
+      style: { fontSize: "10px", fontWeight: 600, colors: ["#ffffff"] },
+    },
     grid: { borderColor: "#E2E8F0", strokeDashArray: 4 },
     legend: { position: "top", horizontalAlign: "right", fontSize: "11px" },
     xaxis: {
@@ -395,7 +399,11 @@ const PartnerAnalyticsCharts = ({ data }: { data: PartnerDashboardAnalytics }) =
     chart: { type: "bar", toolbar: { show: false }, fontFamily: "Poppins-SemiBold", stacked: true },
     colors: ["#F59E0B", "#7C3AED", "#2563EB"],
     plotOptions: { bar: { horizontal: true, borderRadius: 4, barHeight: "54%" } },
-    dataLabels: { enabled: false },
+    dataLabels: {
+      enabled: true,
+      formatter: (value) => String(Math.round(Number(value))),
+      style: { fontSize: "10px", fontWeight: 600, colors: ["#ffffff"] },
+    },
     grid: { borderColor: "#E2E8F0", strokeDashArray: 4 },
     legend: { position: "bottom", horizontalAlign: "center", fontSize: "11px" },
     xaxis: {

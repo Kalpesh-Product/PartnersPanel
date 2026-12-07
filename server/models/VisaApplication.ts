@@ -42,6 +42,20 @@ export interface IVisaApplicationDocument {
   submittedAt: Date | null;
 }
 
+export type VisaQuestionType = "text" | "textarea" | "select" | "date" | "boolean";
+
+export interface IVisaApplicationQuestion {
+  key: string;
+  section: string;
+  label: string;
+  helpText: string;
+  type: VisaQuestionType;
+  required: boolean;
+  options: string[];
+  source: "system" | "destination" | "partner";
+  answer: string | boolean | null;
+}
+
 export interface IVisaApplicationTimelineEvent {
   event: string;
   actor: "client" | "partner" | "master" | "system";
@@ -111,6 +125,7 @@ export interface IVisaApplication extends mongoose.Document {
   };
   passportReturnStatus: "not_applicable" | "with_applicant" | "submitted" | "ready_for_collection" | "dispatched" | "returned";
   documentChecklist: IVisaApplicationDocument[];
+  questionnaire: IVisaApplicationQuestion[];
   clientIntake: {
     status: "draft" | "submitted" | "changes_requested";
     informationConfirmed: boolean;
@@ -155,6 +170,21 @@ const applicationDocumentSchema = new Schema<IVisaApplicationDocument>(
     fileName: { type: String, trim: true, default: "" },
     requestedAt: { type: Date, default: null },
     submittedAt: { type: Date, default: null },
+  },
+  { _id: true },
+);
+
+const applicationQuestionSchema = new Schema<IVisaApplicationQuestion>(
+  {
+    key: { type: String, trim: true, required: true },
+    section: { type: String, trim: true, default: "Additional details" },
+    label: { type: String, trim: true, required: true },
+    helpText: { type: String, trim: true, default: "" },
+    type: { type: String, enum: ["text", "textarea", "select", "date", "boolean"], default: "text" },
+    required: { type: Boolean, default: false },
+    options: { type: [String], default: [] },
+    source: { type: String, enum: ["system", "destination", "partner"], default: "system" },
+    answer: { type: Schema.Types.Mixed, default: null },
   },
   { _id: true },
 );
@@ -220,6 +250,7 @@ const visaApplicationSchema = new Schema<IVisaApplication>(
     },
     passportReturnStatus: { type: String, enum: ["not_applicable", "with_applicant", "submitted", "ready_for_collection", "dispatched", "returned"], default: "not_applicable" },
     documentChecklist: { type: [applicationDocumentSchema], default: [] },
+    questionnaire: { type: [applicationQuestionSchema], default: [] },
     clientIntake: {
       status: { type: String, enum: ["draft", "submitted", "changes_requested"], default: "draft" },
       informationConfirmed: { type: Boolean, default: false },

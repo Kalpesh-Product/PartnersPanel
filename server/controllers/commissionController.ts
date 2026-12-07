@@ -79,7 +79,7 @@ export const updateCommission = async (req: Request, res: Response, next: NextFu
     if (typeof note === "string") update.note = note;
     if (dueDate && !Number.isNaN(new Date(dueDate).getTime())) update.dueDate = new Date(dueDate);
 
-    const commission = await Commission.findByIdAndUpdate(req.params.id, update, { new: true });
+    const commission = await Commission.findByIdAndUpdate(req.params.id, update, { returnDocument: "after" });
     if (!commission) return res.status(404).json({ message: "Commission not found." });
 
     return res.status(200).json({ message: "Commission updated.", data: commission });
