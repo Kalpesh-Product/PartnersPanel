@@ -13,10 +13,13 @@ import {
   markAllNotificationsRead,
   streamNotifications,
   updateMyAccountDetails,
+  updateMyBankDetails,
   verifyPartnerPassword,
   changePartnerPassword,
   uploadPartnerProfileImage,
   removePartnerProfileImage,
+  getMyTourProgress,
+  saveMyTourProgress,
 } from "../controllers/partnerController.js";
 import verifyJwt from "../middlewares/verifyJwt.js";
 import upload from "../middlewares/uploadSetupDocument.js";
@@ -33,8 +36,11 @@ router.use(verifyJwt);
 router.get("/me", getMe);
 router.get("/plans", getPartnerPlanSettings);
 router.get("/me/dashboard-analytics", getDashboardAnalytics);
+router.get("/me/tour-progress", getMyTourProgress);
+router.patch("/me/tour-progress/:tourKey", saveMyTourProgress);
 router.get("/me/commissions", listMyCommissions);
 router.patch("/me/account", updateMyAccountDetails);
+router.patch("/me/bank-details", updateMyBankDetails);
 router.patch("/me/verify-password", verifyPartnerPassword);
 router.patch("/me/change-password", changePartnerPassword);
 router.patch("/me/profile-image", uploadPartnerImage.single("file"), uploadPartnerProfileImage);

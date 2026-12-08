@@ -25,6 +25,20 @@ export interface AgreementAcceptance {
 // The partner-facing shape of GET /api/partners/me. HostPanel's profile uses
 // host-user fields; these are the equivalent account + company fields that
 // actually exist on a PartnersPanel record.
+export interface PartnerBankDetails {
+  accountHolderName?: string;
+  bankName?: string;
+  accountNumber?: string;
+  ifscCode?: string;
+  swiftCode?: string;
+  branchName?: string;
+  bankCountry?: string;
+  currency?: string;
+  upiId?: string;
+  submittedAt?: string | null;
+  updatedAt?: string | null;
+}
+
 export interface PartnerProfile {
   fullName: string;
   email: string;
@@ -37,4 +51,5 @@ export interface PartnerProfile {
   services: ServiceProfileEntry[];
   agreementAcceptance?: AgreementAcceptance | null;
   notifications?: NotificationItem[];
+  bankDetails?: PartnerBankDetails;
 }

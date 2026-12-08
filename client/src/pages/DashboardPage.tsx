@@ -245,11 +245,18 @@ const DashboardPage = () => {
   ];
 
   const hasServicesOffered = profile.services.every((entry) => (entry.servicesOffered?.length || 0) > 0);
+  // Mirrors the server's own profileComplete check (authController's login
+  // response) instead of the stale, login-time-only value Redux holds.
+  const hasCompanyDetails = profile.services.length > 0 && profile.services.every(
+    (entry) => entry.companyName && entry.countryOfOrigin && entry.state && entry.city && entry.address,
+  );
+  const hasRespondedToLead = analyticsTotals.cases > analyticsTotals.awaiting;
+  const hasCommissionActivity = analyticsTotals.paid + analyticsTotals.pending > 0;
   const steps = [
-    { icon: FileText, label: "Complete your partner profile", description: "Business details for every approved service.", complete: true },
+    { icon: FileText, label: "Complete your partner profile", description: "Business details for every approved service.", complete: hasCompanyDetails },
     { icon: ClipboardList, label: "Declare the services you offer", description: "Tell WONO what you can deliver in each market.", complete: hasServicesOffered },
-    { icon: Users, label: "Respond to your first lead", description: "New opportunities land here in real time.", complete: false },
-    { icon: Wallet, label: "Review your commission wallet", description: "See what you have earned so far.", complete: false },
+    { icon: Users, label: "Respond to your first lead", description: "New opportunities land here in real time.", complete: hasRespondedToLead },
+    { icon: Wallet, label: "Review your commission wallet", description: "See what you have earned so far.", complete: hasCommissionActivity },
   ];
   const completedCount = steps.filter((step) => step.complete).length;
   const progress = Math.round((completedCount / steps.length) * 100);
@@ -272,7 +279,7 @@ const DashboardPage = () => {
                               {planLabel} Plan
                             </span>
                           </div>
-                          <h2 className="mt-2 text-xl font-pmedium text-[#1E3D73] sm:text-2xl">
+                          <h2 data-page-title className="mt-2 text-xl font-pmedium text-[#1E3D73] sm:text-2xl">
                             {greetingForNow()}, {firstName} 👋
                           </h2>
                           <p className="mt-1 text-xs font-pmedium text-slate-500 sm:text-sm">
@@ -281,19 +288,21 @@ const DashboardPage = () => {
                           </p>
                         </div>
                       </div>
-                      <PlanUsageCard
-                        planLabel={planLabel}
-                        leadsUsed={leadsUsed}
-                        leadAllowance={leadAllowance}
-                        pendingPlan={pendingPlan}
-                        onUpgrade={() => setUpgradeOpen(true)}
-                        periodLabel={planPeriod.periodLabel}
-                        daysLeft={planPeriod.daysLeft}
-                      />
+                      <div data-tour="dashboard-plan">
+                        <PlanUsageCard
+                          planLabel={planLabel}
+                          leadsUsed={leadsUsed}
+                          leadAllowance={leadAllowance}
+                          pendingPlan={pendingPlan}
+                          onUpgrade={() => setUpgradeOpen(true)}
+                          periodLabel={planPeriod.periodLabel}
+                          daysLeft={planPeriod.daysLeft}
+                        />
+                      </div>
                     </div>
                   </section>
 
-                  <div className="flex flex-col gap-2">
+                  <div data-tour="dashboard-service-access" className="flex flex-col gap-2">
                     {availableServices.length > 0 ? (
                       <UpgradeNotice
                         icon={Zap}
@@ -363,15 +372,6 @@ const DashboardPage = () => {
                           <h3 className="mt-0.5 text-lg font-pmedium text-[#1E3D73]">Partner Pulse</h3>
                         </div>
                       </div>
-                      {availableServices.length > 0 ? (
-                        <button
-                          type="button"
-                          onClick={() => setRequestAccessOpen(true)}
-                          className="inline-flex items-center gap-1.5 rounded-full bg-[#2563EB] px-4 py-2 text-[10px] font-pmedium uppercase tracking-widest text-white transition hover:bg-[#1E3D73]"
-                        >
-                          <Zap size={13} /> {allAvailableRequested ? "View requests" : "Request Access"} <ArrowRight size={12} />
-                        </button>
-                      ) : null}
                     </div>
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
                       {summaryCards.map((card) => <MetricTile key={card.label} {...card} />)}
@@ -392,7 +392,7 @@ const DashboardPage = () => {
 
                   {/* Service performance sits after Quick Actions and scopes its
                       charts to whichever service the partner selects. */}
-                  {analytics ? <PartnerAnalyticsCharts data={analytics} /> : null}
+                  {analytics ? <div data-tour="dashboard-analytics"><PartnerAnalyticsCharts data={analytics} /></div> : null}
 
                   <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
                     <div data-tour="dashboard-recent-leads">

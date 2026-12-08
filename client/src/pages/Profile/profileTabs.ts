@@ -1,4 +1,4 @@
-import { Building2, KeyRound, UserRound, type LucideIcon } from "lucide-react";
+import { Building2, KeyRound, Landmark, UserRound, type LucideIcon } from "lucide-react";
 
 export interface ProfileTab {
   id: string;
@@ -27,6 +27,12 @@ export const PROFILE_TABS: ProfileTab[] = [
     label: "Change Password",
     route: "/profile/change-password",
     icon: KeyRound,
+  },
+  {
+    id: "bank-details",
+    label: "Bank Details",
+    route: "/profile/bank-details",
+    icon: Landmark,
   },
 ];
 

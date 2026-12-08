@@ -64,29 +64,34 @@ export const MetricTile = ({
   sub?: string;
   onClick?: () => void;
   color?: string;
-}) => (
-  <button
-    type="button"
-    onClick={onClick}
-    style={{ "--metric-color": color } as CSSProperties}
-    className="group flex min-w-0 items-center gap-4 rounded-2xl border border-l-4 border-slate-100 border-l-transparent bg-white p-4 text-left shadow-sm transition duration-200 hover:-translate-y-0.5 hover:border-[var(--metric-color)] hover:border-l-[var(--metric-color)] hover:shadow-lg"
-  >
-    <div
-      className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border-l-2 transition group-hover:bg-[var(--metric-color)] group-hover:text-white"
-      style={{ backgroundColor: `${color}14`, borderLeftColor: color, color }}
+}) => {
+  // No onClick means this tile is a stat for viewing only — render a plain
+  // div with no hover-lift/shadow/arrow, so it doesn't look clickable.
+  const Tag = onClick ? "button" : "div";
+  return (
+    <Tag
+      type={onClick ? "button" : undefined}
+      onClick={onClick}
+      style={{ "--metric-color": color } as CSSProperties}
+      className={`group flex min-w-0 items-center gap-4 rounded-2xl border border-l-4 border-slate-100 border-l-transparent bg-white p-4 text-left shadow-sm transition duration-200 ${onClick ? "cursor-pointer hover:-translate-y-0.5 hover:border-[var(--metric-color)] hover:border-l-[var(--metric-color)] hover:shadow-lg" : ""}`}
     >
-      <Icon size={19} />
-    </div>
-    <div className="min-w-0 flex-1">
-      <p className="text-[9px] font-pmedium uppercase tracking-[0.18em] text-slate-400">{label}</p>
-      <div className="mt-1 flex items-end gap-2">
-        <span className="text-2xl font-pmedium leading-none text-[#1E3D73]">{value}</span>
-        {sub ? <span className="truncate pb-0.5 text-[10px] font-pmedium text-slate-500">{sub}</span> : null}
+      <div
+        className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border-l-2 transition group-hover:bg-[var(--metric-color)] group-hover:text-white"
+        style={{ backgroundColor: `${color}14`, borderLeftColor: color, color }}
+      >
+        <Icon size={19} />
       </div>
-    </div>
-    <ArrowRight size={13} className="shrink-0 text-slate-300 transition group-hover:translate-x-0.5 group-hover:text-[var(--metric-color)]" />
-  </button>
-);
+      <div className="min-w-0 flex-1">
+        <p className="text-[9px] font-pmedium uppercase tracking-[0.18em] text-slate-400">{label}</p>
+        <div className="mt-1 flex items-end gap-2">
+          <span className="text-2xl font-pmedium leading-none text-[#1E3D73]">{value}</span>
+          {sub ? <span className="truncate pb-0.5 text-[10px] font-pmedium text-slate-500">{sub}</span> : null}
+        </div>
+      </div>
+      {onClick ? <ArrowRight size={13} className="shrink-0 text-slate-300 transition group-hover:translate-x-0.5 group-hover:text-[var(--metric-color)]" /> : null}
+    </Tag>
+  );
+};
 
 export const QuickActionTile = ({
   icon: Icon,

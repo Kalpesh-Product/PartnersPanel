@@ -29,6 +29,7 @@ const stringList = (value: unknown, maxItems = 30) => {
   const values = Array.isArray(value) ? value : String(value ?? "").split(/[\n,]+/);
   return values.map((entry) => clean(entry, 300)).filter(Boolean).slice(0, maxItems);
 };
+const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const isService = (value: string): value is PartnerService => PARTNER_SERVICES.includes(value as PartnerService);
 const isStatus = (value: string): value is PartnerCaseStatus =>
   PARTNER_CASE_STATUSES.includes(value as PartnerCaseStatus);
@@ -392,13 +393,56 @@ const partnerCard = (partner: any, service: PartnerService, assignment?: any) =>
 const findOwnedCase = (caseRefValue: string, nomadUserId: string) =>
   PartnerServiceCase.findOne({ caseRef: caseRefValue.toUpperCase(), nomadUserId });
 
-const syncApplicationDocument = async (documentRequest: any, update: Record<string, unknown>) => {
-  if (!documentRequest?.applicationRef || !documentRequest?.documentKey) return;
+const documentKeyFromRequest = (documentRequest: any) => {
+  if (documentRequest?.documentKey) return clean(documentRequest.documentKey, 100);
+  const name = normalize(documentRequest?.name);
+  if (name.includes("passport") && (name.includes("bio") || name.includes("copy"))) return "passport_bio_page";
+  if (name.includes("photo")) return "photograph";
+  if (name.includes("application") && name.includes("form")) return "application_form";
+  if (name.includes("itinerary")) return "travel_itinerary";
+  if (name.includes("accommodation")) return "accommodation";
+  if (name.includes("financial") || name.includes("bank statement")) return "financial_evidence";
+  if (name.includes("employment") || name.includes("business proof")) return "employment_business";
+  if (name.includes("insurance")) return "insurance";
+  if (name.includes("invitation") || name.includes("sponsor")) return "invitation_sponsor";
+  if (name.includes("residence")) return "residence_status";
+  if (name.includes("previous visa") || name.includes("travel history")) return "previous_visas";
+  return "";
+};
+
+const syncApplicationDocument = async (documentRequest: any, update: Record<string, unknown>, caseRefValue = "") => {
+  const documentKey = documentKeyFromRequest(documentRequest);
+  if (!documentKey) return;
   const set = Object.fromEntries(Object.entries(update).map(([key, value]) => [`documentChecklist.$.${key}`, value]));
+  const applicationFilter = documentRequest?.applicationRef
+    ? { applicationRef: documentRequest.applicationRef }
+    : caseRefValue ? { caseRef: caseRefValue.toUpperCase(), applicantIndex: 1 } : null;
+  if (!applicationFilter) return;
   await VisaApplication.updateOne(
-    { applicationRef: documentRequest.applicationRef, "documentChecklist.key": documentRequest.documentKey },
+    { ...applicationFilter, "documentChecklist.key": documentKey },
     { $set: set },
   );
+};
+
+const reconcileApprovedCaseDocuments = (application: any, record: any) => {
+  let changed = false;
+  (record?.documentRequests || []).forEach((documentRequest: any) => {
+    if (documentRequest.status !== "approved") return;
+    if (documentRequest.applicationRef && documentRequest.applicationRef !== application.applicationRef) return;
+    if (!documentRequest.applicationRef && application.applicantIndex !== 1) return;
+    const documentKey = documentKeyFromRequest(documentRequest);
+    const checklistDocument = (application.documentChecklist || []).find((document: any) => (
+      documentKey ? document.key === documentKey : normalize(document.name) === normalize(documentRequest.name)
+    ));
+    if (!checklistDocument) return;
+    checklistDocument.status = "accepted";
+    checklistDocument.fileUrl = documentRequest.fileUrl || checklistDocument.fileUrl || "";
+    checklistDocument.fileName = documentRequest.fileName || checklistDocument.fileName || "";
+    checklistDocument.requestedAt = documentRequest.requestedAt || checklistDocument.requestedAt || new Date();
+    checklistDocument.submittedAt = documentRequest.submittedAt || checklistDocument.submittedAt || null;
+    changed = true;
+  });
+  if (changed) application.markModified("documentChecklist");
 };
 
 const partnerSafeCase = (record: any) => {
@@ -1250,7 +1294,7 @@ export const submitNomadsCaseDocument = async (req: Request, res: Response, next
         fileUrl: documentRequest.fileUrl,
         fileName: documentRequest.fileName,
         submittedAt: documentRequest.submittedAt,
-      }),
+      }, record.caseRef),
     ]);
     if (partner) emitNotificationForPartner(partner);
     sendPartnerCaseEmail(record, "Client uploaded a document", "Document review", `${documentRequest.name} is ready for your review.`, true);
@@ -1266,14 +1310,54 @@ export const submitNomadsCaseDocument = async (req: Request, res: Response, next
 
 export const listMyCases = async (req: AuthedRequest, res: Response, next: NextFunction) => {
   try {
-    const query: Record<string, unknown> = { selectedPartnerId: req.partnerId };
-    await expireStaleAssignments(query);
-    await expireStaleQuoteDeadlines(query);
+    // baseQuery (partner + service only) scopes the status-bucket counts used
+    // by the leads pages' summary cards, which stay totals across every
+    // status regardless of the status/search filters applied to the list below.
+    const baseQuery: Record<string, unknown> = { selectedPartnerId: req.partnerId };
+    await expireStaleAssignments(baseQuery);
+    await expireStaleQuoteDeadlines(baseQuery);
     const service = clean(req.query.service, 60);
-    const status = clean(req.query.status, 60);
-    if (service && isService(service)) query.service = service;
-    if (status && isStatus(status)) query.status = status;
-    const records = await PartnerServiceCase.find(query).sort({ updatedAt: -1 }).lean();
+    if (service && isService(service)) baseQuery.service = service;
+
+    const listQuery: Record<string, unknown> = { ...baseQuery };
+    // Comma-separated so a page's "status" filter can map one display bucket
+    // (e.g. Visa Support's "Completed" also covers payment_confirmed/in_progress)
+    // to several real statuses at once.
+    const statuses = clean(req.query.status, 200).split(",").map((value) => value.trim()).filter(isStatus);
+    if (statuses.length === 1) listQuery.status = statuses[0];
+    else if (statuses.length > 1) listQuery.status = { $in: statuses };
+    const search = clean(req.query.search, 160);
+    if (search) {
+      const regex = new RegExp(escapeRegExp(search), "i");
+      listQuery.$or = [
+        { caseRef: regex },
+        { "clientSnapshot.fullName": regex },
+        { "clientSnapshot.nationality": regex },
+        { "requestDetails.visaType": regex },
+        { "requestDetails.destinationCountry": regex },
+        { "requestDetails.destinationState": regex },
+      ];
+    }
+
+    const cursor = PartnerServiceCase.find(listQuery).sort({ updatedAt: -1 });
+
+    // page/limit are opt-in: dashboards and analytics on this same endpoint
+    // need the full set for their counts/charts, so omitting them keeps the
+    // old unpaginated response untouched.
+    const page = Math.max(1, Number(req.query.page) || 0);
+    const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 0));
+    if (page && limit) {
+      const [records, total, statusCounts] = await Promise.all([
+        cursor.skip((page - 1) * limit).limit(limit).lean(),
+        PartnerServiceCase.countDocuments(listQuery),
+        PartnerServiceCase.aggregate([{ $match: baseQuery }, { $group: { _id: "$status", count: { $sum: 1 } } }]),
+      ]);
+      const counts: Record<string, number> = {};
+      statusCounts.forEach((entry: { _id: string; count: number }) => { counts[entry._id] = entry.count; });
+      return res.status(200).json({ data: records.map(partnerSafeCase), total, page, limit, counts });
+    }
+
+    const records = await cursor.lean();
     return res.status(200).json({ data: records.map(partnerSafeCase) });
   } catch (error) {
     next(error);
@@ -1607,6 +1691,8 @@ export const updateMyVisaApplication = async (req: AuthedRequest, res: Response,
 
     const application = await VisaApplication.findOne({ applicationRef: reference, partnerId: req.partnerId });
     if (!application) return res.status(404).json({ message: "Visa application not found." });
+    const record = await PartnerServiceCase.findOne({ caseRef: application.caseRef, selectedPartnerId: req.partnerId });
+    if (!record) return res.status(404).json({ message: "Partner case not found." });
     if (sendDocumentRequests && !["submitted", "changes_requested"].includes(application.clientIntake?.status || "draft")) {
       return res.status(409).json({ message: "The client must submit the application intake before eligibility documents can be requested." });
     }
@@ -1743,10 +1829,8 @@ export const updateMyVisaApplication = async (req: AuthedRequest, res: Response,
         };
       });
       application.set("documentChecklist", checklist);
-      if (checklist.some((document: any) => document.status === "revision_required")) {
-        application.set("clientIntake.status", "changes_requested");
-      }
     }
+    reconcileApprovedCaseDocuments(application, record);
     if (Array.isArray(req.body?.questionnaire)) {
       const incomingQuestions = req.body.questionnaire.slice(0, 80);
       const existingQuestions = application.questionnaire || [];
@@ -1813,7 +1897,11 @@ export const updateMyVisaApplication = async (req: AuthedRequest, res: Response,
       ].filter(Boolean);
       if (missing.length) return res.status(409).json({ message: `Complete these required fields first: ${missing.join(", ")}.` });
       const incompleteDocuments = (application.documentChecklist || []).filter(
-        (document) => document.required && !["accepted", "not_applicable"].includes(document.status),
+        (document) => (
+          document.required
+          && (Boolean(document.requestedAt) || document.status !== "not_requested")
+          && !["accepted", "not_applicable"].includes(document.status)
+        ),
       );
       if (incompleteDocuments.length) {
         return res.status(409).json({ message: `Resolve required documents first: ${incompleteDocuments.map((document) => document.name).join(", ")}.` });
@@ -1874,8 +1962,6 @@ export const updateMyVisaApplication = async (req: AuthedRequest, res: Response,
       { previousStatus, status: targetStatus, documentKeys: newlyRequestedDocuments.map((document) => document.key) },
     ));
 
-    const record = await PartnerServiceCase.findOne({ caseRef: application.caseRef, selectedPartnerId: req.partnerId });
-    if (!record) return res.status(404).json({ message: "Partner case not found." });
     record.status = "in_progress";
     if (sendDocumentRequests) {
       const existingKeys = new Set(record.documentRequests.map((document: any) => `${document.applicationRef}:${document.documentKey}`));
@@ -2362,15 +2448,36 @@ export const reviewMyCaseDocument = async (req: AuthedRequest, res: Response, ne
         fileUrl: documentRequest.fileUrl,
         fileName: documentRequest.fileName,
         submittedAt: documentRequest.submittedAt,
-      }),
+      }, record.caseRef),
     ]);
+    const reviewedApplication = documentRequest.applicationRef
+      ? await VisaApplication.findOne({ applicationRef: documentRequest.applicationRef })
+      : null;
+    if (action === "approve" && reviewedApplication?.clientIntake?.status === "changes_requested") {
+      const hasDocumentRevision = (reviewedApplication.documentChecklist || []).some(
+        (document) => document.status === "revision_required",
+      );
+      const hasUnansweredPartnerQuestion = (reviewedApplication.questionnaire || []).some(
+        (questionItem: any) => questionItem.source === "partner" && questionItem.required && !questionHasAnswer(questionItem),
+      );
+      if (!hasDocumentRevision && !hasUnansweredPartnerQuestion) {
+        reviewedApplication.set("clientIntake.status", "submitted");
+        await reviewedApplication.save();
+      }
+    }
     sendClientCaseEmail(
       record,
       action === "approve" ? "Document approved" : "Document needs to be uploaded again",
       action === "approve" ? "Approved" : "Action required",
       action === "approve" ? `${documentRequest.name} was approved.` : `${documentRequest.name} needs another upload: ${reviewNote}`,
     );
-    return res.status(200).json({ message: action === "approve" ? "Document approved." : "Re-upload requested.", data: partnerSafeCase(record) });
+    const visaApplications = await VisaApplication.find({ caseRef: record.caseRef, partnerId: req.partnerId })
+      .sort({ applicantIndex: 1 })
+      .lean();
+    return res.status(200).json({
+      message: action === "approve" ? "Document approved." : "Re-upload requested.",
+      data: { ...partnerSafeCase(record), visaApplications },
+    });
   } catch (error) {
     next(error);
   }

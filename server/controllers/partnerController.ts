@@ -20,6 +20,8 @@ interface AuthedRequest extends Request {
 const SETUP_DOCUMENT_KINDS = ["signedAgreement", "businessDocument"];
 const MAX_BUSINESS_DOCUMENTS = 5;
 const PROFILE_IMAGE_KINDS = ["profilePicture", "companyLogo"] as const;
+const TOUR_KEY_PATTERN = /^[a-z0-9][a-z0-9_-]{0,119}$/;
+const TOUR_STATUSES = new Set(["completed", "skipped"]);
 
 // Mirrors authController's token settings so a password change can rotate the
 // refresh cookie without sending the partner through the login flow again.
@@ -29,8 +31,8 @@ const accessSecret = () => process.env.JWT_SECRET as string;
 const refreshSecret = () => (process.env.REFRESH_TOKEN_SECRET || process.env.JWT_SECRET) as string;
 const refreshCookieOptions = {
   httpOnly: true,
-  secure: process.env.NODE_ENV === "production",
-  sameSite: "lax" as const,
+  secure: true,
+  sameSite: "none" as const,
   maxAge: 7 * 24 * 60 * 60 * 1000,
 };
 
@@ -47,12 +49,49 @@ const toSafeFileName = (name: unknown) =>
 // GET /api/partners/me
 export const getMe = async (req: AuthedRequest, res: Response, next: NextFunction) => {
   try {
-    const partner = await Partner.findById(req.partnerId).select("-password -refreshToken").lean();
+    const partner = await Partner.findById(req.partnerId).select("-password -refreshToken -previousRefreshToken -previousRefreshTokenExpires -tourProgress").lean();
     if (!partner) return res.status(404).json({ message: "Partner not found." });
     const notifications = [...(partner.notifications || [])].sort(
       (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
     );
     return res.status(200).json({ data: { ...partner, notifications } });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// GET /api/partners/me/tour-progress
+export const getMyTourProgress = async (req: AuthedRequest, res: Response, next: NextFunction) => {
+  try {
+    const partner = await Partner.findById(req.partnerId).select("tourProgress");
+    if (!partner) return res.status(404).json({ message: "Partner not found." });
+    return res.status(200).json({
+      message: "Tour progress fetched successfully.",
+      data: { progress: Object.fromEntries(partner.tourProgress?.entries?.() || []) },
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// PATCH /api/partners/me/tour-progress/:tourKey
+export const saveMyTourProgress = async (req: AuthedRequest, res: Response, next: NextFunction) => {
+  try {
+    const tourKey = String(req.params.tourKey || "").trim().toLowerCase();
+    const version = Number(req.body?.version);
+    const status = String(req.body?.status || "").trim().toLowerCase();
+    if (!TOUR_KEY_PATTERN.test(tourKey)) return res.status(400).json({ message: "Invalid tour key." });
+    if (!Number.isInteger(version) || version < 1) return res.status(400).json({ message: "Tour version must be a positive integer." });
+    if (!TOUR_STATUSES.has(status)) return res.status(400).json({ message: "Tour status must be completed or skipped." });
+
+    const progress = { version, status, updatedAt: new Date() };
+    const partner = await Partner.findByIdAndUpdate(
+      req.partnerId,
+      { $set: { [`tourProgress.${tourKey}`]: progress } },
+      { new: true, runValidators: true },
+    ).select("_id");
+    if (!partner) return res.status(404).json({ message: "Partner not found." });
+    return res.status(200).json({ message: "Tour progress saved successfully.", data: { tourKey, progress } });
   } catch (error) {
     next(error);
   }
@@ -333,8 +372,43 @@ export const updateMyAccountDetails = async (req: AuthedRequest, res: Response, 
     if (typeof linkedinProfile === "string") partner.linkedinProfile = linkedinProfile.trim();
 
     await partner.save();
-    const updated = await Partner.findById(partner._id).select("-password -refreshToken").lean();
+    const updated = await Partner.findById(partner._id).select("-password -refreshToken -previousRefreshToken -previousRefreshTokenExpires").lean();
     return res.status(200).json({ message: "Profile updated.", data: updated });
+  } catch (error) {
+    next(error);
+  }
+};
+
+const BANK_DETAIL_FIELDS = [
+  "accountHolderName", "bankName", "accountNumber", "ifscCode", "swiftCode", "branchName", "bankCountry", "currency", "upiId",
+] as const;
+
+// PATCH /api/partners/me/bank-details — body: payout bank account fields.
+// Read-only from master panel's side: this never triggers a payout itself,
+// it only tells master panel where to send one once a payout is approved.
+export const updateMyBankDetails = async (req: AuthedRequest, res: Response, next: NextFunction) => {
+  try {
+    const body = req.body || {};
+    if (!String(body.accountHolderName || "").trim() || !String(body.bankName || "").trim() || !String(body.accountNumber || "").trim()) {
+      return res.status(400).json({ message: "Account holder name, bank name and account number are required." });
+    }
+    if (!String(body.ifscCode || "").trim() && !String(body.swiftCode || "").trim()) {
+      return res.status(400).json({ message: "Provide an IFSC code (domestic) or a SWIFT code (international)." });
+    }
+
+    const partner = await Partner.findById(req.partnerId);
+    if (!partner) return res.status(404).json({ message: "Partner not found." });
+
+    const wasSubmitted = Boolean(partner.bankDetails?.submittedAt);
+    for (const field of BANK_DETAIL_FIELDS) {
+      if (typeof body[field] === "string") partner.bankDetails[field] = body[field].trim();
+    }
+    partner.bankDetails.updatedAt = new Date();
+    if (!wasSubmitted) partner.bankDetails.submittedAt = new Date();
+
+    await partner.save();
+    const updated = await Partner.findById(partner._id).select("-password -refreshToken -previousRefreshToken -previousRefreshTokenExpires").lean();
+    return res.status(200).json({ message: "Bank details saved.", data: updated });
   } catch (error) {
     next(error);
   }
@@ -415,7 +489,7 @@ export const removePartnerProfileImage = async (req: AuthedRequest, res: Respons
 
     await partner.save();
     if (imageId) await deleteFileFromS3(imageId);
-    const updated = await Partner.findById(partner._id).select("-password -refreshToken").lean();
+    const updated = await Partner.findById(partner._id).select("-password -refreshToken -previousRefreshToken -previousRefreshTokenExpires").lean();
     return res.status(200).json({ message: "Image removed.", data: updated });
   } catch (error) {
     next(error);
@@ -466,6 +540,8 @@ export const changePartnerPassword = async (req: AuthedRequest, res: Response, n
     partner.lockUntil = null;
     const { accessToken, refreshToken } = issuePartnerTokens(partner._id as Types.ObjectId, partner.email);
     partner.refreshToken = refreshToken;
+    partner.previousRefreshToken = "";
+    partner.previousRefreshTokenExpires = null;
     await partner.save();
 
     res.cookie("partnerRefreshToken", refreshToken, refreshCookieOptions);
@@ -547,7 +623,7 @@ export const updateMyProfile = async (req: AuthedRequest, res: Response, next: N
     }
 
     await partner.save();
-    const updated = await Partner.findById(partner._id).select("-password -refreshToken").lean();
+    const updated = await Partner.findById(partner._id).select("-password -refreshToken -previousRefreshToken -previousRefreshTokenExpires").lean();
     return res.status(200).json({ message: "Profile updated.", data: updated });
   } catch (error) {
     next(error);

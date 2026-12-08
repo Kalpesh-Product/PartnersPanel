@@ -18,6 +18,7 @@ const ProfilePage = lazy(() => import("./pages/Profile/ProfilePage"));
 const CompanyDetails = lazy(() => import("./pages/Profile/CompanyDetails"));
 const MyProfile = lazy(() => import("./pages/Profile/MyProfile"));
 const ChangePassword = lazy(() => import("./pages/Profile/ChangePassword"));
+const BankDetails = lazy(() => import("./pages/Profile/BankDetails"));
 const CustomerSupportPage = lazy(() => import("./pages/CustomerSupportPage"));
 const CustomerSupportDashboard = lazy(() => import("./pages/CustomerSupportDashboard"));
 const ServiceDashboardPage = lazy(() => import("./pages/ServiceDashboardPage"));
@@ -61,7 +62,7 @@ function App() {
             <Route path="/services/visaPartner/applications/:caseRef" element={<VisaApplicationWorkspacePage />} />
             <Route path="/services/visaPartner/commission-wallet" element={<VisaCommissionWalletPage />} />
             <Route path="/services/visaPartner/analytics" element={<VisaAnalyticsPage />} />
-            <Route path="/services/visaPartner/leads/:caseRef" element={<VisaSupportCasePage />} />
+            <Route path="/services/:service/leads/:caseRef" element={<VisaSupportCasePage />} />
             <Route path="/plan-billing" element={<PlanBillingPage />} />
             <Route path="/reviews-ratings" element={<ReviewsRatingsDashboard />} />
             <Route path="/reviews-ratings/all" element={<ReviewsRatingsPage />} />
@@ -70,6 +71,7 @@ function App() {
               <Route path="company-details" element={<CompanyDetails />} />
               <Route path="my-profile" element={<MyProfile />} />
               <Route path="change-password" element={<ChangePassword />} />
+              <Route path="bank-details" element={<BankDetails />} />
             </Route>
           </Route>
         </Route>

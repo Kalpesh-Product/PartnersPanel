@@ -18,36 +18,33 @@ import { toast } from "sonner";
 import api from "../lib/axios";
 import { getErrorMessage } from "../lib/getErrorMessage";
 import PartnerQuoteComposer from "../components/visa/PartnerQuoteComposer";
+import { PARTNER_SERVICES, type PartnerService } from "../lib/partnerServices";
+import { serviceDashboardCopy } from "../lib/partnerDashboard";
 import {
   VISA_CASE_STATUS_LABELS,
   visaCaseStatusTone,
   type VisaCase,
 } from "../types/visaCase";
 
+const isPartnerService = (value?: string): value is PartnerService =>
+  PARTNER_SERVICES.includes(value as PartnerService);
+
+// This page tracks the commercial lead only. For Visa Support, everything
+// past payment (applications, documents, authority processing) is tracked
+// in the separate Visa Applications workspace, not here — so the bar stops
+// at Payment and only reaches Completed once that workspace closes the case.
 const CASE_STEPS = [
   { label: "Lead Received", icon: UserRound },
   { label: "Review & Accept", icon: CheckCircle2 },
   { label: "Prepare Quote", icon: FileCheck2 },
   { label: "Client Review", icon: Clock3 },
   { label: "Payment", icon: WalletCards },
-  { label: "Application Details", icon: UserRound },
-  { label: "Documents", icon: FileCheck2 },
-  { label: "Processing", icon: Plane },
   { label: "Completed", icon: CheckCircle2 },
 ];
 
-const statusStep = (record: VisaCase) => {
-  const status = record.status;
-  if (status === "completed") return 8;
-  if (["payment_confirmed", "in_progress"].includes(status)) {
-    const applications = record.visaApplications || [];
-    const processingStarted = applications.some((application) => !["intake_pending", "documents_pending"].includes(application.status));
-    if (processingStarted) return 7;
-    const intakeSubmitted = applications.length > 0 && applications.every((application) => application.clientIntake?.status === "submitted");
-    if ((record.documentRequests || []).length || intakeSubmitted) return 6;
-    return 5;
-  }
-  if (["quote_accepted", "payment_pending"].includes(status)) return 4;
+const statusStep = (status: string) => {
+  if (status === "completed") return 5;
+  if (["quote_accepted", "payment_pending", "payment_confirmed", "in_progress"].includes(status)) return 4;
   if (["quote_received", "negotiating", "quote_declined"].includes(status)) return 3;
   if (status === "accepted_awaiting_quote") return 2;
   if (["awaiting_partner", "partner_declined", "quote_response_expired"].includes(status)) return 1;
@@ -87,7 +84,10 @@ const Panel = ({ title, subtitle, action, children }: { title: string; subtitle?
 );
 
 const VisaSupportCasePage = () => {
-  const { caseRef = "" } = useParams();
+  const { caseRef = "", service: serviceParam } = useParams();
+  const service = isPartnerService(serviceParam) ? serviceParam : "visaPartner";
+  const isVisa = service === "visaPartner";
+  const copy = serviceDashboardCopy[service];
   const navigate = useNavigate();
   const [record, setRecord] = useState<VisaCase | null>(null);
   const [loading, setLoading] = useState(true);
@@ -98,23 +98,35 @@ const VisaSupportCasePage = () => {
   const [showRevisedOffer, setShowRevisedOffer] = useState(false);
   const [revisedAmount, setRevisedAmount] = useState("");
   const [negotiationMessage, setNegotiationMessage] = useState("");
+  const [progressMessage, setProgressMessage] = useState("");
+  const [postingProgress, setPostingProgress] = useState(false);
+  const [completing, setCompleting] = useState(false);
 
   useEffect(() => {
     let active = true;
-    api.get(`/partners/me/cases/${caseRef}`)
-      .then(({ data }) => {
-        if (active) setRecord(data?.data || null);
-      })
-      .catch((error) => {
-        if (active) toast.error(getErrorMessage(error, "Could not load this Visa Support case."));
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-    return () => { active = false; };
+    const load = (showSpinner: boolean) => {
+      if (showSpinner) setLoading(true);
+      api.get(`/partners/me/cases/${caseRef}`)
+        .then(({ data }) => {
+          if (active) setRecord(data?.data || null);
+        })
+        .catch((error) => {
+          if (active && showSpinner) toast.error(getErrorMessage(error, "Could not load this case."));
+        })
+        .finally(() => {
+          if (active) setLoading(false);
+        });
+    };
+    load(true);
+    // Poll so a client's counter-offer or payment shows up here without the
+    // partner having to hit refresh; skip ticks while the tab is hidden.
+    const timer = window.setInterval(() => { if (document.visibilityState === "visible") load(false); }, 15_000);
+    const onVisible = () => { if (document.visibilityState === "visible") load(false); };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => { active = false; window.clearInterval(timer); document.removeEventListener("visibilitychange", onVisible); };
   }, [caseRef]);
 
-  const currentStep = record ? statusStep(record) : 0;
+  const currentStep = record ? statusStep(record.status) : 0;
   const leadStatus = record && isCommerciallyComplete(record.status) ? "completed" : record?.status || "awaiting_partner";
   const latestQuote = record?.quoteVersions?.at(-1);
   const activeClientOffer = useMemo(
@@ -201,11 +213,44 @@ const VisaSupportCasePage = () => {
     }
   };
 
+  const postProgress = async () => {
+    if (!record || !progressMessage.trim()) {
+      toast.error("Add an update before posting.");
+      return;
+    }
+    setPostingProgress(true);
+    try {
+      const { data } = await api.post(`/partners/me/cases/${record.caseRef}/progress`, { message: progressMessage.trim() });
+      applyCaseResult(data.data);
+      setProgressMessage("");
+      toast.success("Update posted.");
+    } catch (error) {
+      toast.error(getErrorMessage(error, "Could not post this update."));
+    } finally {
+      setPostingProgress(false);
+    }
+  };
+
+  const completeCase = async () => {
+    if (!record) return;
+    setCompleting(true);
+    try {
+      const { data } = await api.post(`/partners/me/cases/${record.caseRef}/complete`, { message: progressMessage.trim() });
+      applyCaseResult(data.data);
+      setProgressMessage("");
+      toast.success("Case marked completed.");
+    } catch (error) {
+      toast.error(getErrorMessage(error, "Could not complete this case."));
+    } finally {
+      setCompleting(false);
+    }
+  };
+
   if (loading) {
-    return <div className="flex min-h-[420px] items-center justify-center text-[11px] text-slate-500">Loading Visa Support case...</div>;
+    return <div className="flex min-h-[420px] items-center justify-center text-[11px] text-slate-500">Loading {copy.short} case...</div>;
   }
   if (!record) {
-    return <div className="rounded-xl border border-slate-200 bg-white p-8 text-center"><p className="text-sm text-slate-700">Visa Support case not found.</p><button type="button" onClick={() => navigate("/services/visaPartner/leads")} className="mt-4 rounded-lg bg-blue-600 px-4 py-2 text-[11px] text-white">Return to leads</button></div>;
+    return <div className="rounded-xl border border-slate-200 bg-white p-8 text-center"><p className="text-sm text-slate-700">{copy.short} case not found.</p><button type="button" onClick={() => navigate(`/services/${service}/leads`)} className="mt-4 rounded-lg bg-blue-600 px-4 py-2 text-[11px] text-white">Return to leads</button></div>;
   }
 
   const nextAction = record.status === "awaiting_partner"
@@ -223,22 +268,27 @@ const VisaSupportCasePage = () => {
           : record.status === "payment_pending"
             ? "The quote is approved. Wait for the client payment confirmation."
             : ["payment_confirmed", "in_progress"].includes(record.status)
-              ? "Payment is complete. Continue fulfilment from the separate Visa Applications workspace."
+              ? (isVisa
+                ? "Payment is complete. Continue fulfilment from the separate Visa Applications workspace."
+                : "Payment is complete. Post progress updates below, then mark the case completed once fulfilment is done.")
               : "Review the current case stage and complete the outstanding action.";
 
   return (
     <div className="flex flex-col gap-4 font-pmedium">
-      <header className="rounded-xl border border-slate-200 bg-white px-5 py-4 shadow-sm">
+      <header data-tour="case-header" className="rounded-xl border border-slate-200 bg-white px-5 py-4 shadow-sm">
         <div className="flex flex-col gap-5 xl:flex-row xl:items-center xl:justify-between">
           <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2"><h1 className="text-[20px] uppercase tracking-tight text-[#1E3D73]">{record.caseRef}</h1><StatusChip status={leadStatus} /></div>
-            <p className="mt-1 text-[10px] text-slate-500">{record.clientSnapshot.fullName} · {record.requestDetails.visaType || "Visa Support"} · {[record.requestDetails.destinationCountry, record.requestDetails.destinationState].filter(Boolean).join(", ") || "Destination pending"}</p>
+            <div className="flex flex-wrap items-center gap-2"><h1 data-page-title className="text-[20px] uppercase tracking-tight text-[#1E3D73]">{record.caseRef}</h1><StatusChip status={leadStatus} /></div>
+            <p className="mt-1 text-[10px] text-slate-500">{record.clientSnapshot.fullName} · {record.requestDetails.visaType || copy.short} · {[record.requestDetails.destinationCountry, record.requestDetails.destinationState].filter(Boolean).join(", ") || "Destination pending"}</p>
           </div>
 
           <div className="min-w-0 xl:w-[68%]">
             <p className="mb-2 text-right text-[8px] uppercase tracking-[0.12em] text-slate-400">Case progress</p>
             <div className="overflow-x-auto pb-1">
-              <div className="flex min-w-[1120px] items-start">
+              {/* Sized for CASE_STEPS' 6 entries (~93px each) so it fits without a
+                  scrollbar on normal widths; overflow-x-auto stays as a fallback
+                  for narrow viewports. */}
+              <div className="flex min-w-[560px] items-start">
                 {CASE_STEPS.map(({ label, icon: Icon }, index) => {
                   const complete = index < currentStep || (record.status === "completed" && index === currentStep);
                   const active = index === currentStep && record.status !== "completed";
@@ -258,12 +308,12 @@ const VisaSupportCasePage = () => {
         </div>
       </header>
 
-      <section className="flex items-start gap-3 rounded-xl border border-blue-100 bg-blue-50 px-4 py-3">
+      <section data-tour="case-next-action" className="flex items-start gap-3 rounded-xl border border-blue-100 bg-blue-50 px-4 py-3">
         <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-blue-600 text-white"><Send size={16} /></span>
         <div><p className="text-[10px] uppercase tracking-[0.08em] text-blue-600">Next action</p><p className="mt-1 text-[11px] leading-5 text-slate-700">{nextAction}</p></div>
       </section>
 
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_330px]">
+      <div data-tour="case-workspace" className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_330px]">
         <div className="space-y-4">
           {record.status === "negotiating" && record.waitingOn === "partner" && activeClientOffer ? (
             <Panel title="Client Counter-offer" subtitle="Choose one response. Accepting creates the payable quote; revising must stay between the client's offer and your previous amount.">
@@ -344,7 +394,7 @@ const VisaSupportCasePage = () => {
             <PartnerQuoteComposer<VisaCase> caseRef={record.caseRef} onSubmitted={setRecord} />
           ) : null}
 
-          {["payment_confirmed", "in_progress", "completed"].includes(record.status) ? (
+          {isVisa && ["payment_confirmed", "in_progress", "completed"].includes(record.status) ? (
             <Panel title="Payment Completed" subtitle="The commercial lead is complete. Visa processing now continues in the dedicated Applications workspace." action={invoiceUrl ? <a href={invoiceUrl} target="_blank" rel="noreferrer" className="inline-flex min-h-9 items-center justify-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 text-[10px] text-emerald-700 hover:bg-emerald-100"><ExternalLink size={12} /> View payment invoice</a> : null}>
               <div className="p-5">
                 <div><p className="text-[11px] text-slate-800">This lead remains here as the complete commercial history.</p><p className="mt-1 text-[9px] leading-4 text-slate-500">Use Visa Applications to review client-submitted intake, request eligibility documents, and track offline authority processing.</p></div>
@@ -352,6 +402,24 @@ const VisaSupportCasePage = () => {
                   <button type="button" onClick={() => navigate(`/services/visaPartner/applications/${record.caseRef}`)} className="inline-flex min-h-10 shrink-0 items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 text-[10px] text-white hover:bg-blue-700"><Plane size={14} /> Open Visa Applications</button>
                 </div>
               </div>
+            </Panel>
+          ) : null}
+
+          {!isVisa && ["payment_confirmed", "in_progress"].includes(record.status) ? (
+            <Panel title="Fulfilment" subtitle="Post progress updates for the client, then mark the case completed once the service is delivered." action={invoiceUrl ? <a href={invoiceUrl} target="_blank" rel="noreferrer" className="inline-flex min-h-9 items-center justify-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 text-[10px] text-emerald-700 hover:bg-emerald-100"><ExternalLink size={12} /> View payment invoice</a> : null}>
+              <div className="space-y-3 p-5">
+                <textarea value={progressMessage} onChange={(event) => setProgressMessage(event.target.value)} placeholder="Share an update with the client (required to post an update; optional when marking completed)" className="min-h-20 w-full rounded-lg border border-slate-200 bg-white p-3 text-[11px] outline-none focus:border-blue-500" />
+                <div className="flex flex-col gap-2 sm:flex-row sm:justify-end">
+                  <button type="button" disabled={postingProgress} onClick={() => void postProgress()} className="rounded-lg border border-blue-200 bg-white px-4 py-2 text-[10px] text-blue-600 hover:bg-blue-50 disabled:opacity-50">{postingProgress ? "Posting..." : "Post Update"}</button>
+                  <button type="button" disabled={completing} onClick={() => void completeCase()} className="rounded-lg bg-blue-600 px-4 py-2 text-[10px] text-white hover:bg-blue-700 disabled:opacity-50">{completing ? "Completing..." : "Mark Case Completed"}</button>
+                </div>
+              </div>
+            </Panel>
+          ) : null}
+
+          {!isVisa && record.status === "completed" ? (
+            <Panel title="Case Completed" subtitle="This lead remains here as the complete commercial history." action={invoiceUrl ? <a href={invoiceUrl} target="_blank" rel="noreferrer" className="inline-flex min-h-9 items-center justify-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 text-[10px] text-emerald-700 hover:bg-emerald-100"><ExternalLink size={12} /> View payment invoice</a> : null}>
+              <div className="p-5"><p className="text-[11px] text-slate-800">The {copy.short.toLowerCase()} service for this case has been delivered.</p></div>
             </Panel>
           ) : null}
 
@@ -370,13 +438,54 @@ const VisaSupportCasePage = () => {
             </Panel>
           ) : null}
 
-          <Panel title="Visa Support Request" subtitle={["payment_confirmed", "in_progress", "completed"].includes(record.status) ? "Payment is confirmed, so the connected client's direct contact details are available." : "Direct contact details unlock only after confirmed payment."}>
+          {record.negotiationOffers?.length ? (
+            <Panel title="Negotiation History" subtitle="Every round in order, oldest first. The highlighted round is the agreed amount.">
+              <div className="divide-y divide-slate-100">
+                {record.quoteVersions?.[0] ? (
+                  <div className="flex items-start justify-between gap-3 p-4 text-[10px]">
+                    <div>
+                      <p className="text-slate-700">Original quote · <span className="capitalize">partner</span> proposed {record.quoteVersions[0].currency} {(record.quoteVersions[0].serviceFee ?? record.quoteVersions[0].amount).toLocaleString()}</p>
+                      <p className="mt-1 text-[9px] text-slate-400">{formatDateTime(record.quoteVersions[0].createdAt)}</p>
+                    </div>
+                  </div>
+                ) : null}
+                {record.negotiationOffers.map((offer) => {
+                  const tone = offer.status === "accepted"
+                    ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                    : offer.status === "declined"
+                      ? "border-rose-200 bg-rose-50 text-rose-700"
+                      : offer.status === "superseded"
+                        ? "border-slate-200 bg-slate-100 text-slate-500"
+                        : "border-amber-200 bg-amber-50 text-amber-700";
+                  const statusLabel = offer.status === "accepted"
+                    ? "Agreed · Final"
+                    : offer.status === "declined"
+                      ? "Declined"
+                      : offer.status === "superseded"
+                        ? "Superseded"
+                        : "Awaiting response";
+                  return (
+                    <div key={offer._id || `${offer.round}-${offer.proposedBy}-${offer.createdAt}`} className={`flex items-start justify-between gap-3 p-4 text-[10px] ${offer.status === "accepted" ? "bg-emerald-50/50" : ""}`}>
+                      <div>
+                        <p className="text-slate-700">Round {offer.round} · <span className="capitalize">{offer.proposedBy}</span> proposed {offer.currency} {offer.amount.toLocaleString()}</p>
+                        {offer.message ? <p className="mt-1 text-slate-500">{offer.message}</p> : null}
+                        <p className="mt-1 text-[9px] text-slate-400">{formatDateTime(offer.createdAt)}</p>
+                      </div>
+                      <span className={`inline-flex shrink-0 rounded-full border px-2.5 py-1 text-[9px] uppercase tracking-[0.06em] ${tone}`}>{statusLabel}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            </Panel>
+          ) : null}
+
+          <Panel title={`${copy.short} Request`} subtitle={["payment_confirmed", "in_progress", "completed"].includes(record.status) ? "Payment is confirmed, so the connected client's direct contact details are available." : "Direct contact details unlock only after confirmed payment."}>
             <div className="grid grid-cols-1 gap-x-6 gap-y-4 p-5 text-[10px] sm:grid-cols-2 lg:grid-cols-3">
               <p><span className="text-slate-400">Client</span><br />{record.clientSnapshot.fullName}</p>
               {record.clientSnapshot.email ? <p><span className="text-slate-400">Email</span><br /><a className="break-all text-blue-600 hover:underline" href={`mailto:${record.clientSnapshot.email}`}>{record.clientSnapshot.email}</a></p> : null}
               {record.clientSnapshot.contactNumber ? <p><span className="text-slate-400">Phone</span><br /><a className="text-blue-600 hover:underline" href={`tel:${record.clientSnapshot.contactCode || ""}${record.clientSnapshot.contactNumber}`}>{[record.clientSnapshot.contactCode, record.clientSnapshot.contactNumber].filter(Boolean).join(" ")}</a></p> : null}
               <p><span className="text-slate-400">Nationality</span><br />{record.clientSnapshot.nationality || "—"}</p>
-              <p><span className="text-slate-400">Visa type</span><br />{record.requestDetails.visaType || "—"}</p>
+              <p><span className="text-slate-400">{isVisa ? "Visa type" : "Support type"}</span><br />{record.requestDetails.visaType || "—"}</p>
               <p><span className="text-slate-400">Origin</span><br />{record.requestDetails.originCountry || record.clientSnapshot.nationality || "—"}</p>
               <p><span className="text-slate-400">Destination</span><br />{[record.requestDetails.destinationCountry, record.requestDetails.destinationState].filter(Boolean).join(", ") || "—"}</p>
               <p><span className="text-slate-400">Travel date</span><br />{formatDate(record.requestDetails.travelDate)}</p>
@@ -386,7 +495,7 @@ const VisaSupportCasePage = () => {
           </Panel>
         </div>
 
-        <aside className="space-y-4">
+        <aside data-tour="case-sidebar" className="space-y-4 xl:sticky xl:top-20 xl:z-10 xl:self-start">
           <Panel title="Case Snapshot">
             <div className="space-y-3 p-4 text-[10px]">
               <div className="flex items-center justify-between gap-3"><span className="text-slate-400">Status</span><StatusChip status={leadStatus} /></div>
@@ -415,7 +524,7 @@ const VisaSupportCasePage = () => {
           </Panel>
 
           <Panel title="Case Activity" subtitle="A chronological record of every important action.">
-            <div className="max-h-[560px] overflow-y-auto p-4">
+            <div className="max-h-[560px] overflow-y-auto overscroll-contain p-4 xl:max-h-[calc(100vh-500px)] xl:min-h-[220px] xl:[scrollbar-gutter:stable]">
               {timeline.length ? (
                 <div className="space-y-0">
                   {timeline.map((event, index) => (

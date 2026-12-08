@@ -26,7 +26,7 @@ export const listCommissions = async (_req: Request, res: Response, next: NextFu
   try {
     await reconcileAllVisaCommissions();
     const commissions = await Commission.find()
-      .populate("partnerId", "fullName email")
+      .populate("partnerId", "fullName email contactCode contactNumber bankDetails")
       .sort({ createdAt: -1 })
       .lean();
     return res.status(200).json({ data: commissions });

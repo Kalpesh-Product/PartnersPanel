@@ -42,7 +42,7 @@ const HeroBanner = ({
         }}
       />
       <div className="absolute inset-y-0 left-0 flex w-full flex-col justify-center gap-2.5 px-6 py-6 sm:w-[70%]">
-        <h1 className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-[22px] font-pbold uppercase leading-[0.95] tracking-tight sm:text-[28px]">
+        <h1 data-page-title className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-[22px] font-pbold uppercase leading-[0.95] tracking-tight sm:text-[28px]">
           <span className="text-primary">{titlePrimary}</span>
           <span className="text-accent">{titleAccent}</span>
         </h1>

@@ -16,10 +16,10 @@ const ModuleHeader = ({
   subtitle: string;
   actions?: ReactNode;
 }) => (
-  <header className="rounded-xl border border-slate-200 bg-white px-5 py-4 shadow-sm">
+  <header data-tour="module-header" className="rounded-xl border border-slate-200 bg-white px-5 py-4 shadow-sm">
     <div className="flex flex-wrap items-start justify-between gap-3">
       <div className="min-w-0">
-        <h1 className="flex items-center gap-2 text-[20px] font-pmedium uppercase tracking-tight text-primary">
+        <h1 data-page-title className="flex items-center gap-2 text-[20px] font-pmedium uppercase tracking-tight text-primary">
           <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-accent">
             <Icon size={16} />
           </span>

@@ -16,6 +16,8 @@ export interface IPartnerPlanPayment extends mongoose.Document {
   periodStart: Date | null;
   periodEnd: Date | null;
   paidAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
 }
 
 const partnerPlanPaymentSchema = new Schema<IPartnerPlanPayment>(

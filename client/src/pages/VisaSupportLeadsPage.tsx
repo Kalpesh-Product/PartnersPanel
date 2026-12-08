@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Check, ClipboardList, Clock3, Eye, Inbox, Plane, X } from "lucide-react";
 import { toast } from "sonner";
@@ -23,23 +23,6 @@ const STATUS_LABELS: Record<string, string> = {
   completed: "Completed",
   cancelled: "Cancelled",
 };
-
-const LEAD_STATUSES = new Set([
-  "awaiting_partner",
-  "accepted_awaiting_quote",
-  "partner_declined",
-  "partner_response_expired",
-  "quote_received",
-  "negotiating",
-  "quote_response_expired",
-  "quote_declined",
-  "quote_accepted",
-  "payment_pending",
-  "payment_confirmed",
-  "in_progress",
-  "completed",
-  "cancelled",
-]);
 
 const leadStatus = (status: string) => ["payment_confirmed", "in_progress", "completed"].includes(status) ? "completed" : status;
 
@@ -88,41 +71,61 @@ const VisaSupportLeadsPage = () => {
   const navigate = useNavigate();
   const [rows, setRows] = useState<VisaCase[]>([]);
   const [loading, setLoading] = useState(true);
+  const [searchInput, setSearchInput] = useState("");
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("all");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(15);
+  const [total, setTotal] = useState(0);
+  const [counts, setCounts] = useState<Record<string, number>>({});
   const [selected, setSelected] = useState<VisaCase | null>(null);
   const [declineReason, setDeclineReason] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
+  // Debounce the search box before it hits the server, so every keystroke
+  // doesn't fire a request; also jump back to page 1 for the new filter.
   useEffect(() => {
-    let active = true;
-    api.get("/partners/me/cases", { params: { service: "visaPartner" } })
+    const timer = window.setTimeout(() => { setSearch(searchInput.trim()); setPage(1); }, 350);
+    return () => window.clearTimeout(timer);
+  }, [searchInput]);
+
+  const load = useCallback((showSpinner: boolean) => {
+    if (showSpinner) setLoading(true);
+    // "Completed" in this page's filter is a display bucket that also covers
+    // payment_confirmed/in_progress (see leadStatus below), so ask the server
+    // for all three rather than the literal "completed" status alone.
+    const statusQuery = status === "completed" ? "payment_confirmed,in_progress,completed" : status !== "all" ? status : undefined;
+    api.get("/partners/me/cases", {
+      params: { service: "visaPartner", page, limit: pageSize, status: statusQuery, search: search || undefined },
+    })
       .then(({ data }) => {
-        if (active) setRows(Array.isArray(data?.data) ? data.data.filter((row: VisaCase) => LEAD_STATUSES.has(row.status)) : []);
+        setRows(Array.isArray(data?.data) ? data.data : []);
+        setTotal(Number(data?.total) || 0);
+        setCounts(data?.counts && typeof data.counts === "object" ? data.counts : {});
       })
       .catch((error) => {
-        if (active) toast.error(getErrorMessage(error, "Could not load Visa Support leads."));
+        if (showSpinner) toast.error(getErrorMessage(error, "Could not load Visa Support leads."));
       })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-    return () => { active = false; };
-  }, []);
+      .finally(() => setLoading(false));
+  }, [page, pageSize, status, search]);
 
-  const filteredRows = useMemo(() => {
-    const needle = search.trim().toLowerCase();
-    return rows.filter((row) => {
-      if (status !== "all" && leadStatus(row.status) !== status) return false;
-      if (!needle) return true;
-      return [row.caseRef, row.clientSnapshot.fullName, row.clientSnapshot.nationality, row.requestDetails.visaType,
-        row.requestDetails.destinationCountry, row.requestDetails.destinationState]
-        .filter(Boolean).some((value) => String(value).toLowerCase().includes(needle));
-    });
-  }, [rows, search, status]);
+  useEffect(() => {
+    load(true);
+    // Poll for status/negotiation changes instead of requiring a manual
+    // page refresh; skip ticks while the tab is hidden to avoid wasted calls.
+    const timer = window.setInterval(() => { if (document.visibilityState === "visible") load(false); }, 20_000);
+    const onVisible = () => { if (document.visibilityState === "visible") load(false); };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => { window.clearInterval(timer); document.removeEventListener("visibilitychange", onVisible); };
+  }, [load]);
 
-  const pending = rows.filter((row) => row.status === "awaiting_partner").length;
-  const accepted = rows.filter((row) => !["awaiting_partner", "partner_declined", "partner_response_expired", "cancelled"].includes(row.status)).length;
-  const active = rows.filter((row) => ["quote_received", "negotiating", "quote_accepted", "payment_pending"].includes(row.status)).length;
+  // Status-bucket totals come from the server's full-set counts, not just the
+  // current page, so they stay accurate while only one page is loaded.
+  const countFor = (statuses: string[]) => statuses.reduce((sum, key) => sum + (counts[key] || 0), 0);
+  const totalLeads = Object.values(counts).reduce((sum, value) => sum + value, 0);
+  const pending = countFor(["awaiting_partner"]);
+  const accepted = totalLeads - countFor(["awaiting_partner", "partner_declined", "partner_response_expired", "cancelled"]);
+  const active = countFor(["quote_received", "negotiating", "quote_accepted", "payment_pending"]);
 
   const decide = async (decision: "accepted" | "declined") => {
     if (!selected) return;
@@ -136,7 +139,6 @@ const VisaSupportLeadsPage = () => {
         decision,
         reason: decision === "declined" ? declineReason.trim() : "",
       });
-      setRows((current) => current.map((row) => row.caseRef === selected.caseRef ? data.data : row));
       setDeclineReason("");
       if (decision === "accepted") {
         toast.success("Lead accepted. Opening the case workspace.");
@@ -144,6 +146,7 @@ const VisaSupportLeadsPage = () => {
         navigate(`/services/visaPartner/leads/${data.data.caseRef}`);
       } else {
         setSelected(data.data);
+        load(false);
         toast.success("Lead declined.");
       }
     } catch (error) {
@@ -172,7 +175,7 @@ const VisaSupportLeadsPage = () => {
   ];
 
   const cards: MetricCard[] = [
-    { label: "Lead History", value: rows.length, note: "Every assigned Visa Support lead", icon: Inbox, tone: "bg-blue-50 text-blue-700" },
+    { label: "Lead History", value: totalLeads, note: "Every assigned Visa Support lead", icon: Inbox, tone: "bg-blue-50 text-blue-700" },
     { label: "Awaiting Review", value: pending, note: pending ? "Needs your decision" : "Inbox is clear", icon: Clock3, tone: "bg-amber-50 text-amber-600", accent: "border-l-4 border-l-amber-500", labelTone: "text-amber-600" },
     { label: "Accepted Leads", value: accepted, note: "Accepted before payment", icon: Check, tone: "bg-emerald-50 text-emerald-600", accent: "border-l-4 border-l-emerald-500", labelTone: "text-emerald-600" },
     { label: "Quote to Payment", value: active, note: "Active commercial stages", icon: Plane, tone: "bg-violet-50 text-violet-600", accent: "border-l-4 border-l-violet-500", labelTone: "text-violet-600" },
@@ -190,14 +193,15 @@ const VisaSupportLeadsPage = () => {
 
       <SupportDataTable
         columns={columns}
-        rows={filteredRows}
+        rows={rows}
         rowKey={(row) => row._id}
         loading={loading}
-        searchValue={search}
-        onSearchChange={setSearch}
+        searchValue={searchInput}
+        onSearchChange={setSearchInput}
         searchPlaceholder="Search case, client, destination or visa type..."
+        serverPagination={{ page, pageSize, total, onPageChange: setPage, onPageSizeChange: (size) => { setPageSize(size); setPage(1); } }}
         filters={(
-          <select value={status} onChange={(event) => setStatus(event.target.value)} className="h-10 rounded-lg border border-slate-200 bg-white px-3 text-[11px] text-slate-600 outline-none focus:border-blue-500">
+          <select value={status} onChange={(event) => { setStatus(event.target.value); setPage(1); }} className="h-10 rounded-lg border border-slate-200 bg-white px-3 text-[11px] text-slate-600 outline-none focus:border-blue-500">
             <option value="all">All lead statuses</option><option value="awaiting_partner">Awaiting review</option><option value="accepted_awaiting_quote">Accepted · quote due</option><option value="quote_received">Quote submitted</option><option value="negotiating">Negotiation</option><option value="quote_accepted">Client approved</option><option value="payment_pending">Payment pending</option><option value="completed">Completed</option><option value="partner_declined">Declined</option><option value="partner_response_expired">Response expired</option>
           </select>
         )}

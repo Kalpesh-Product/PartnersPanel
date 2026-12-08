@@ -262,6 +262,7 @@ const Sidebar = ({ services, activeItem, onProfile, onSignOut, onCloseDrawer }: 
 
   return (
     <div
+      data-tour="sidebar-navigation"
       className={`${
         collapsed ? "w-16" : "w-64"
       } flex h-full flex-col overflow-hidden border-r border-black/10 bg-[#efefef] transition-all duration-300`}
@@ -312,7 +313,7 @@ const Sidebar = ({ services, activeItem, onProfile, onSignOut, onCloseDrawer }: 
       )}
 
       <div className="hideScrollBar flex-1 space-y-0 overflow-y-auto pb-3">
-        <div className="px-4 pt-1">
+        <div data-tour="sidebar-core-modules" className="px-4 pt-1">
           <div className="space-y-1">
             {commonItems.map(({ key, label, icon, route }) => (
               <NavItem
@@ -331,7 +332,7 @@ const Sidebar = ({ services, activeItem, onProfile, onSignOut, onCloseDrawer }: 
         </div>
 
         {serviceGroups.length > 0 ? (
-          <div className="px-4 pt-3">
+          <div data-tour="sidebar-services" className="px-4 pt-3">
             <div className="border-t border-black/10 pt-2">
               <SectionHeading
                 title="Value Added Services"
@@ -404,7 +405,7 @@ const Sidebar = ({ services, activeItem, onProfile, onSignOut, onCloseDrawer }: 
 
         {/* Same Profile / Sign Out items as HostPanel's general section, kept in
             the rail footer so they stay reachable while the module list scrolls. */}
-        <div className="px-4 pt-2">
+        <div data-tour="sidebar-account" className="px-4 pt-2">
           <div className="space-y-1 border-t border-black/10 pt-2">
             <NavItem label="Profile" icon={User} active={resolvedActiveItem === "profile"} collapsed={collapsed} onClick={() => { onProfile(); closeDrawer(); }} />
             <NavItem label="Plan & Billing" icon={CreditCard} active={resolvedActiveItem === "billing"} collapsed={collapsed} onClick={() => { navigate("/plan-billing"); closeDrawer(); }} />

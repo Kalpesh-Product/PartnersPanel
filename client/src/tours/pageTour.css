@@ -1,0 +1,100 @@
+.driver-popover.partnerspanel-page-tour {
+  max-width: min(390px, calc(100vw - 32px));
+  overflow: hidden;
+  border: 1px solid #bfdbfe;
+  border-radius: 16px;
+  background: linear-gradient(180deg, #f8fbff 0, #ffffff 64px);
+  box-shadow: 0 24px 70px rgba(15, 23, 42, 0.24);
+  padding: 22px;
+  font-family: "Poppins-Regular", "Poppins", sans-serif;
+}
+
+.driver-popover.partnerspanel-page-tour::before {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 4px;
+  background: linear-gradient(90deg, #1e3d73, #2563eb, #80bf01);
+  content: "";
+}
+
+.driver-popover.partnerspanel-page-tour .driver-popover-title {
+  padding-right: 22px;
+  color: #0f172a;
+  font-family: "Poppins-SemiBold", "Poppins", sans-serif;
+  font-size: 17px;
+  font-weight: 500;
+  line-height: 1.4;
+}
+
+.driver-popover.partnerspanel-page-tour .driver-popover-description {
+  color: #475569;
+  font-family: "Poppins-Regular", "Poppins", sans-serif;
+  font-size: 13px;
+  line-height: 1.65;
+}
+
+.driver-popover.partnerspanel-page-tour .driver-popover-progress-text {
+  border-radius: 999px;
+  background: #eff6ff;
+  padding: 4px 8px;
+  color: #64748b;
+  font-family: "Poppins-Regular", "Poppins", sans-serif;
+  font-size: 10px;
+  letter-spacing: 0.04em;
+}
+
+.driver-popover.partnerspanel-page-tour button {
+  min-height: 34px;
+  border-radius: 8px;
+  padding: 7px 13px;
+  font-family: "Poppins-SemiBold", "Poppins", sans-serif;
+  font-size: 12px;
+  font-weight: 500;
+  text-shadow: none;
+}
+
+.driver-popover.partnerspanel-page-tour .driver-popover-next-btn {
+  border-color: #2563eb;
+  background: #2563eb;
+  box-shadow: 0 4px 12px rgba(37, 99, 235, 0.22);
+  color: #ffffff;
+  transition: transform 150ms ease, background 150ms ease;
+}
+
+.driver-popover.partnerspanel-page-tour .driver-popover-next-btn:hover {
+  background: #1d4ed8;
+  transform: translateY(-1px);
+}
+
+.driver-popover.partnerspanel-page-tour .driver-popover-prev-btn {
+  border-color: #cbd5e1;
+  background: #ffffff;
+  color: #334155;
+}
+
+.driver-popover.partnerspanel-page-tour .driver-popover-close-btn {
+  top: 13px;
+  right: 13px;
+  min-height: auto;
+  padding: 4px;
+  color: #64748b;
+  font-size: 22px;
+}
+
+.driver-popover.partnerspanel-page-tour .driver-popover-close-btn:focus-visible,
+.driver-popover.partnerspanel-page-tour button:focus-visible {
+  outline: 2px solid #2563eb;
+  outline-offset: 2px;
+}
+
+@media (max-width: 640px) {
+  .driver-popover.partnerspanel-page-tour {
+    padding: 18px;
+  }
+
+  .driver-popover.partnerspanel-page-tour .driver-popover-title {
+    font-size: 15px;
+  }
+}

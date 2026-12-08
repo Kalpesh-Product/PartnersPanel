@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Navigate, useNavigate, useParams } from "react-router-dom";
 import { Check, ClipboardList, Clock3, Eye, Inbox, Layers3, X } from "lucide-react";
 import { toast } from "sonner";
@@ -76,48 +76,64 @@ const LeadsPage = () => {
   const { services } = useAppShell();
   const [rows, setRows] = useState<VisaCase[]>([]);
   const [loading, setLoading] = useState(true);
+  const [searchInput, setSearchInput] = useState("");
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("all");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(15);
+  const [total, setTotal] = useState(0);
+  const [counts, setCounts] = useState<Record<string, number>>({});
   const [selected, setSelected] = useState<VisaCase | null>(null);
   const [declineReason, setDeclineReason] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
   const service = isPartnerService(serviceParam) ? serviceParam : null;
 
+  // Debounce the search box before it hits the server, so every keystroke
+  // doesn't fire a request; also jump back to page 1 for the new filter.
   useEffect(() => {
+    const timer = window.setTimeout(() => { setSearch(searchInput.trim()); setPage(1); }, 350);
+    return () => window.clearTimeout(timer);
+  }, [searchInput]);
+
+  const load = useCallback((showSpinner: boolean) => {
     if (!service) return;
-    let active = true;
-    api.get("/partners/me/cases", { params: { service } })
+    if (showSpinner) setLoading(true);
+    api.get("/partners/me/cases", {
+      params: { service, page, limit: pageSize, status: status !== "all" ? status : undefined, search: search || undefined },
+    })
       .then(({ data }) => {
-        if (active) setRows(Array.isArray(data?.data) ? data.data : []);
+        setRows(Array.isArray(data?.data) ? data.data : []);
+        setTotal(Number(data?.total) || 0);
+        setCounts(data?.counts && typeof data.counts === "object" ? data.counts : {});
       })
       .catch((error) => {
-        if (active) toast.error(getErrorMessage(error, "Could not load leads."));
+        if (showSpinner) toast.error(getErrorMessage(error, "Could not load leads."));
       })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-    return () => { active = false; };
-  }, [service]);
+      .finally(() => setLoading(false));
+  }, [service, page, pageSize, status, search]);
 
-  const filteredRows = useMemo(() => {
-    const needle = search.trim().toLowerCase();
-    return rows.filter((row) => {
-      if (status !== "all" && row.status !== status) return false;
-      if (!needle) return true;
-      return [row.caseRef, row.clientSnapshot.fullName, row.clientSnapshot.nationality, row.requestDetails.visaType,
-        row.requestDetails.destinationCountry, row.requestDetails.destinationState]
-        .filter(Boolean).some((value) => String(value).toLowerCase().includes(needle));
-    });
-  }, [rows, search, status]);
+  useEffect(() => {
+    if (!service) return;
+    load(true);
+    // Poll for status/negotiation changes instead of requiring a manual
+    // page refresh; skip ticks while the tab is hidden to avoid wasted calls.
+    const timer = window.setInterval(() => { if (document.visibilityState === "visible") load(false); }, 20_000);
+    const onVisible = () => { if (document.visibilityState === "visible") load(false); };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => { window.clearInterval(timer); document.removeEventListener("visibilitychange", onVisible); };
+  }, [service, load]);
 
-  const pending = rows.filter((row) => row.status === "awaiting_partner").length;
-  const accepted = rows.filter((row) => !["awaiting_partner", "partner_declined", "cancelled"].includes(row.status)).length;
-  const active = rows.filter((row) => ["quote_received", "negotiating", "quote_accepted", "payment_pending", "payment_confirmed", "in_progress"].includes(row.status)).length;
+  // Status-bucket totals come from the server's full-set counts, not just the
+  // current page, so they stay accurate while only one page is loaded.
+  const countFor = (statuses: string[]) => statuses.reduce((sum, key) => sum + (counts[key] || 0), 0);
+  const totalLeads = Object.values(counts).reduce((sum, value) => sum + value, 0);
+  const pending = countFor(["awaiting_partner"]);
+  const accepted = totalLeads - countFor(["awaiting_partner", "partner_declined", "cancelled"]);
+  const active = countFor(["quote_received", "negotiating", "quote_accepted", "payment_pending", "payment_confirmed", "in_progress"]);
 
   if (!service || !services.includes(service)) return <Navigate to="/dashboard" replace />;
   const copy = serviceDashboardCopy[service];
-  const hasCaseWorkspace = service === "visaPartner";
 
   const decide = async (decision: "accepted" | "declined") => {
     if (!selected) return;
@@ -131,18 +147,14 @@ const LeadsPage = () => {
         decision,
         reason: decision === "declined" ? declineReason.trim() : "",
       });
-      setRows((current) => current.map((row) => row.caseRef === selected.caseRef ? data.data : row));
       setDeclineReason("");
       if (decision === "accepted") {
         setSelected(null);
-        if (hasCaseWorkspace) {
-          toast.success("Lead accepted. Opening the case workspace.");
-          navigate(`/services/${service}/leads/${data.data.caseRef}`);
-        } else {
-          toast.success("Lead accepted.");
-        }
+        toast.success("Lead accepted. Opening the case workspace.");
+        navigate(`/services/${service}/leads/${data.data.caseRef}`);
       } else {
         setSelected(data.data);
+        load(false);
         toast.success("Lead declined.");
       }
     } catch (error) {
@@ -172,7 +184,7 @@ const LeadsPage = () => {
   ];
 
   const cards: MetricCard[] = [
-    { label: "Total Leads", value: rows.length, note: `All ${copy.short} opportunities`, icon: Inbox, tone: "bg-blue-50 text-blue-700" },
+    { label: "Total Leads", value: totalLeads, note: `All ${copy.short} opportunities`, icon: Inbox, tone: "bg-blue-50 text-blue-700" },
     { label: "Awaiting Review", value: pending, note: pending ? "Needs your decision" : "Inbox is clear", icon: Clock3, tone: "bg-amber-50 text-amber-600", accent: "border-l-4 border-l-amber-500", labelTone: "text-amber-600" },
     { label: "Accepted", value: accepted, note: "Accepted across all stages", icon: Check, tone: "bg-emerald-50 text-emerald-600", accent: "border-l-4 border-l-emerald-500", labelTone: "text-emerald-600" },
     { label: "Active Cases", value: active, note: "Quote to fulfilment stages", icon: Layers3, tone: "bg-violet-50 text-violet-600", accent: "border-l-4 border-l-violet-500", labelTone: "text-violet-600" },
@@ -190,20 +202,21 @@ const LeadsPage = () => {
 
       <SupportDataTable
         columns={columns}
-        rows={filteredRows}
+        rows={rows}
         rowKey={(row) => row._id}
         loading={loading}
-        searchValue={search}
-        onSearchChange={setSearch}
+        searchValue={searchInput}
+        onSearchChange={setSearchInput}
         searchPlaceholder="Search case, client, destination or support type..."
+        serverPagination={{ page, pageSize, total, onPageChange: setPage, onPageSizeChange: (size) => { setPageSize(size); setPage(1); } }}
         filters={(
-          <select value={status} onChange={(event) => setStatus(event.target.value)} className="h-10 rounded-lg border border-slate-200 bg-white px-3 text-[11px] text-slate-600 outline-none focus:border-blue-500">
+          <select value={status} onChange={(event) => { setStatus(event.target.value); setPage(1); }} className="h-10 rounded-lg border border-slate-200 bg-white px-3 text-[11px] text-slate-600 outline-none focus:border-blue-500">
             <option value="all">All statuses</option><option value="awaiting_partner">Awaiting review</option><option value="accepted_awaiting_quote">Accepted</option><option value="partner_declined">Declined</option><option value="in_progress">In progress</option><option value="completed">Completed</option>
           </select>
         )}
         emptyIcon={Inbox}
         emptyText={`No ${copy.short} leads match the current filters.`}
-        actions={(row) => <button type="button" onClick={() => { if (["awaiting_partner", "partner_declined", "partner_response_expired"].includes(row.status)) { setSelected(row); setDeclineReason(""); } else if (hasCaseWorkspace) { navigate(`/services/${service}/leads/${row.caseRef}`); } else { setSelected(row); } }} className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-50 text-blue-600 hover:bg-blue-100" aria-label={`${row.status === "awaiting_partner" ? "Review" : "Open"} ${row.caseRef}`}><Eye size={15} /></button>}
+        actions={(row) => <button type="button" onClick={() => { if (["awaiting_partner", "partner_declined", "partner_response_expired"].includes(row.status)) { setSelected(row); setDeclineReason(""); } else { navigate(`/services/${service}/leads/${row.caseRef}`); } }} className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-50 text-blue-600 hover:bg-blue-100" aria-label={`${row.status === "awaiting_partner" ? "Review" : "Open"} ${row.caseRef}`}><Eye size={15} /></button>}
       />
 
       {selected ? (

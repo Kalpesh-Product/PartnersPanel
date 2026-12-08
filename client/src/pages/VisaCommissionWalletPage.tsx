@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Banknote, CircleDollarSign, Clock3, Eye, ReceiptText, Wallet } from "lucide-react";
-import { useNavigate } from "react-router-dom";
+import { Banknote, CircleDollarSign, Clock3, Eye, ReceiptText, Wallet, X } from "lucide-react";
 import { toast } from "sonner";
 import MetricCardGrid, { type MetricCard } from "../components/support/MetricCardGrid";
 import ModuleHeader from "../components/support/ModuleHeader";
@@ -36,13 +35,13 @@ const acceptedQuote = (record?: VisaCase): QuoteVersion | undefined =>
   record?.quoteVersions?.find((quote) => quote.status === "accepted") || record?.quoteVersions?.at(-1);
 
 const VisaCommissionWalletPage = () => {
-  const navigate = useNavigate();
   const [records, setRecords] = useState<CommissionRecord[]>([]);
   const [cases, setCases] = useState<VisaCase[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("all");
   const [currency, setCurrency] = useState("all");
+  const [selected, setSelected] = useState<CommissionRecord | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -106,8 +105,11 @@ const VisaCommissionWalletPage = () => {
     { key: "case", header: "Case", render: (record) => <span className="text-[#1E3D73]">{record.leadRefCode || "—"}</span> },
     { key: "client", header: "Client", render: (record) => caseByRef.get(record.leadRefCode)?.clientSnapshot.fullName || "—" },
     { key: "gross", header: "Gross Quote", render: (record) => {
+      // What the client pays (service fee + govt/other fees + tax + WONO
+      // platform fee) — not the partner's payout, which is the same figure
+      // as "Your Earnings" below and was being shown here by mistake.
       const quote = acceptedQuote(caseByRef.get(record.leadRefCode));
-      return quote ? money(quote.totalAmount ?? quote.amount, quote.currency) : "—";
+      return quote ? money(quote.clientTotalAmount ?? quote.totalAmount ?? quote.amount, quote.currency) : "—";
     } },
     { key: "fee", header: "WONO Fee", render: (record) => {
       const quote = acceptedQuote(caseByRef.get(record.leadRefCode));
@@ -133,8 +135,52 @@ const VisaCommissionWalletPage = () => {
         filters={<><select value={currency} onChange={(event) => setCurrency(event.target.value)} className="h-10 rounded-lg border border-slate-200 bg-white px-3 text-[11px] text-slate-600 outline-none focus:border-blue-500"><option value="all">All currencies</option>{currencies.map((item) => <option key={item} value={item}>{item}</option>)}</select><select value={status} onChange={(event) => setStatus(event.target.value)} className="h-10 rounded-lg border border-slate-200 bg-white px-3 text-[11px] text-slate-600 outline-none focus:border-blue-500"><option value="all">All settlements</option><option value="pending">Pending</option><option value="paid">Paid</option></select></>}
         emptyIcon={Wallet}
         emptyText="Commission records appear automatically after a Visa Support payment is confirmed."
-        actions={(record) => <button type="button" onClick={() => navigate(`/services/visaPartner/applications/${record.leadRefCode}`)} className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-50 text-blue-600 hover:bg-blue-100" aria-label={`Open ${record.leadRefCode}`}><Eye size={15} /></button>}
+        actions={(record) => <button type="button" onClick={() => setSelected(record)} className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-50 text-blue-600 hover:bg-blue-100" aria-label={`View ${record.leadRefCode}`}><Eye size={15} /></button>}
       />
+
+      {selected ? (() => {
+        const linkedCase = caseByRef.get(selected.leadRefCode);
+        const quote = acceptedQuote(linkedCase);
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-4" role="dialog" aria-modal="true" aria-label={`Commission ${selected.leadRefCode}`}>
+            <div className="max-h-[88vh] w-full max-w-xl overflow-y-auto rounded-2xl bg-white shadow-2xl">
+              <div className="flex items-start justify-between border-b border-slate-100 px-6 py-5">
+                <div>
+                  <p className="text-[10px] uppercase tracking-widest text-blue-600">Commission Record</p>
+                  <h2 className="mt-1 text-lg text-slate-900">{selected.leadRefCode}</h2>
+                  <span className={`mt-2 inline-flex rounded-full border px-2.5 py-1 text-[9px] uppercase tracking-[0.06em] ${selected.status === "paid" ? "border-emerald-200 bg-emerald-50 text-emerald-700" : "border-amber-200 bg-amber-50 text-amber-700"}`}>{selected.status}</span>
+                </div>
+                <button type="button" onClick={() => setSelected(null)} className="flex h-9 w-9 items-center justify-center rounded-lg bg-slate-100 text-slate-500"><X size={17} /></button>
+              </div>
+              <div className="space-y-5 px-6 py-5 text-[11px]">
+                <section className="grid grid-cols-2 gap-3 rounded-xl bg-slate-50 p-4 sm:grid-cols-3">
+                  <p><span className="text-slate-400">Client</span><br />{linkedCase?.clientSnapshot.fullName || "—"}</p>
+                  <p><span className="text-slate-400">Destination</span><br />{linkedCase?.requestDetails.destinationCountry || "—"}</p>
+                  <p><span className="text-slate-400">Due / Paid</span><br />{date(selected.status === "paid" ? selected.paidAt : selected.dueDate)}</p>
+                </section>
+                {quote ? (
+                  <section className="rounded-xl border border-slate-200 p-4">
+                    <h3 className="text-[10px] uppercase tracking-widest text-[#1E3D73]">Quote breakdown</h3>
+                    <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3">
+                      <p><span className="text-slate-400">Service fee</span><br />{money(quote.serviceFee || 0, quote.currency)}</p>
+                      <p><span className="text-slate-400">Government fee</span><br />{money(quote.governmentFee || 0, quote.currency)}</p>
+                      <p><span className="text-slate-400">Other charges</span><br />{money(quote.otherCharges || 0, quote.currency)}</p>
+                      <p><span className="text-slate-400">Discount</span><br />{money(quote.discount || 0, quote.currency)}</p>
+                      <p><span className="text-slate-400">Tax ({quote.taxRate || 0}%)</span><br />{money(quote.taxAmount || 0, quote.currency)}</p>
+                      <p><span className="text-slate-400">WONO platform fee</span><br />{money(quote.platformFeeAmount || 0, quote.currency)}</p>
+                    </div>
+                    <div className="mt-4 grid grid-cols-2 gap-3 rounded-lg bg-slate-50 p-3">
+                      <p><span className="text-slate-400">Gross quote (client pays)</span><br /><span className="text-[13px] text-[#1E3D73]">{money(quote.clientTotalAmount ?? quote.totalAmount ?? quote.amount, quote.currency)}</span></p>
+                      <p><span className="text-slate-400">Your earnings</span><br /><span className="text-[13px] text-emerald-700">{money(selected.amount, selected.currency)}</span></p>
+                    </div>
+                  </section>
+                ) : null}
+                {selected.note ? <p><span className="text-slate-400">Note</span><br />{selected.note}</p> : null}
+              </div>
+            </div>
+          </div>
+        );
+      })() : null}
     </div>
   );
 };

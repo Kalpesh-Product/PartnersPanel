@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { ChevronLeft, ChevronRight, Search, type LucideIcon } from "lucide-react";
+import { Skeleton } from "../ui/Skeleton";
 
 export type SupportColumn<Row> = {
   key: string;
@@ -8,39 +9,55 @@ export type SupportColumn<Row> = {
   className?: string;
 };
 
+// When the data itself is paged from the server (lazy-loaded one page at a
+// time instead of fetching the whole collection), pass this instead of
+// relying on the table's own client-side slicing below.
+export type ServerPagination = {
+  page: number;
+  pageSize: number;
+  total: number;
+  onPageChange: (page: number) => void;
+  onPageSizeChange?: (pageSize: number) => void;
+};
+
 const PAGE_SIZE_OPTIONS = [8, 15, 25];
 
 const SupportDataTable = <Row,>({
   columns, rows, rowKey, loading = false, emptyText = "No records found.",
   emptyIcon: EmptyIcon, searchValue, onSearchChange, searchPlaceholder = "Search...",
   filters, toolbarActions, actions, compact = false, onRowClick,
-  paginate = !compact, pageSize: initialPageSize = 8,
+  paginate = !compact, pageSize: initialPageSize = 8, serverPagination,
 }: {
   columns: SupportColumn<Row>[]; rows: Row[]; rowKey: (row: Row) => string;
   loading?: boolean; emptyText?: string; emptyIcon?: LucideIcon;
   searchValue?: string; onSearchChange?: (value: string) => void; searchPlaceholder?: string;
   filters?: ReactNode; toolbarActions?: ReactNode; actions?: (row: Row, index: number) => ReactNode;
   compact?: boolean; onRowClick?: (row: Row) => void;
-  paginate?: boolean; pageSize?: number;
+  paginate?: boolean; pageSize?: number; serverPagination?: ServerPagination;
 }) => {
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(initialPageSize);
+  const [clientPage, setClientPage] = useState(1);
+  const [clientPageSize, setClientPageSize] = useState(initialPageSize);
 
   // Filtering or changing the page size starts again from the first page. Doing
   // it during render keeps it out of an effect and avoids a frame of stale rows.
-  const signature = `${rows.length}:${searchValue ?? ""}:${pageSize}`;
+  // Server-driven pagination skips this — the caller already owns the page.
+  const signature = `${rows.length}:${searchValue ?? ""}:${clientPageSize}`;
   const [lastSignature, setLastSignature] = useState(signature);
-  if (signature !== lastSignature) {
+  if (!serverPagination && signature !== lastSignature) {
     setLastSignature(signature);
-    setPage(1);
+    setClientPage(1);
   }
 
-  const pageCount = Math.max(1, Math.ceil(rows.length / pageSize));
-  const currentPage = Math.min(page, pageCount);
-  const visibleRows = paginate ? rows.slice((currentPage - 1) * pageSize, currentPage * pageSize) : rows;
+  const totalRows = serverPagination ? serverPagination.total : rows.length;
+  const pageSize = serverPagination ? serverPagination.pageSize : clientPageSize;
+  const pageCount = Math.max(1, Math.ceil(totalRows / pageSize));
+  const currentPage = serverPagination ? serverPagination.page : Math.min(clientPage, pageCount);
+  const visibleRows = serverPagination ? rows : paginate ? rows.slice((currentPage - 1) * pageSize, currentPage * pageSize) : rows;
+  const setPage = serverPagination ? serverPagination.onPageChange : setClientPage;
+  const setPageSize = serverPagination?.onPageSizeChange ?? setClientPageSize;
 
-  const firstRow = rows.length ? (currentPage - 1) * pageSize + 1 : 0;
-  const lastRow = Math.min(currentPage * pageSize, rows.length);
+  const firstRow = totalRows ? (currentPage - 1) * pageSize + 1 : 0;
+  const lastRow = Math.min(currentPage * pageSize, totalRows);
   let firstPage = Math.max(1, currentPage - 2);
   const lastPage = Math.min(pageCount, firstPage + 4);
   firstPage = Math.max(1, lastPage - 4);
@@ -52,7 +69,7 @@ const SupportDataTable = <Row,>({
     }`;
 
   return (
-    <div className={`flex flex-col overflow-hidden bg-white/80 backdrop-blur-md ${compact ? "min-h-0" : "min-h-[500px] rounded-2xl border border-slate-100 shadow-sm"}`}>
+    <div data-tour="data-table" className={`flex flex-col overflow-hidden bg-white/80 backdrop-blur-md ${compact ? "min-h-0" : "min-h-[500px] rounded-2xl border border-slate-100 shadow-sm"}`}>
       {(onSearchChange || filters || toolbarActions) ? (
         <div className="flex flex-col items-stretch gap-3 border-b border-slate-100/60 bg-slate-50/50 p-3 sm:flex-row sm:items-center sm:p-4 lg:p-5">
           {onSearchChange ? (
@@ -77,7 +94,16 @@ const SupportDataTable = <Row,>({
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100/60">
-            {loading ? <tr><td colSpan={columns.length + (actions ? 1 : 0)} className="px-5 py-20 text-center text-slate-400">Loading...</td></tr>
+            {loading ? Array.from({ length: Math.min(pageSize, 8) }).map((_, rowIndex) => (
+                <tr key={`skeleton-${rowIndex}`}>
+                  {columns.map((column) => (
+                    <td key={column.key} className={`px-5 py-4 ${column.className || ""}`}>
+                      <Skeleton className="h-4 w-full max-w-[160px]" />
+                    </td>
+                  ))}
+                  {actions ? <td className="px-5 py-4 text-center"><Skeleton className="mx-auto h-7 w-7 rounded-lg" /></td> : null}
+                </tr>
+              ))
               : visibleRows.length ? visibleRows.map((row, index) => (
                 <tr
                   key={rowKey(row)}
@@ -95,17 +121,18 @@ const SupportDataTable = <Row,>({
         </table>
       </div>
 
-      {paginate && rows.length > 0 ? (
+      {paginate && totalRows > 0 ? (
         <div className="flex flex-col gap-3 border-t border-slate-100/70 bg-white px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
           <p className="text-[10px] font-pmedium uppercase tracking-[0.08em] text-slate-500">
-            Showing {firstRow}–{lastRow} of {rows.length}
+            Showing {firstRow}–{lastRow} of {totalRows}
           </p>
           <div className="flex flex-wrap items-center gap-1.5">
             <select
               value={pageSize}
               onChange={(event) => setPageSize(Number(event.target.value))}
+              disabled={Boolean(serverPagination && !serverPagination.onPageSizeChange)}
               aria-label="Rows per page"
-              className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-[11px] font-pmedium text-slate-600 outline-none focus:border-[#2563EB]"
+              className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-[11px] font-pmedium text-slate-600 outline-none focus:border-[#2563EB] disabled:cursor-not-allowed disabled:opacity-50"
             >
               {PAGE_SIZE_OPTIONS.map((size) => (
                 <option key={size} value={size}>{size} / page</option>

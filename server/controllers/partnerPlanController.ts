@@ -20,6 +20,20 @@ const clientBaseUrl = () =>
     .trim()
     .replace(/\/$/, "");
 
+// Shared with the read-time backfill below so a record whose period dates
+// never arrived from Master Panel's webhook call still gets the same
+// one-month/one-year window the normal confirm path would have computed.
+const computePlanPeriodEnd = (start: Date, billingCycle: "monthly" | "annual") =>
+  new Date(
+    start.getFullYear() + (billingCycle === "annual" ? 1 : 0),
+    start.getMonth() + (billingCycle === "monthly" ? 1 : 0),
+    start.getDate(),
+    start.getHours(),
+    start.getMinutes(),
+    start.getSeconds(),
+    start.getMilliseconds(),
+  );
+
 const safeSettings = (settings: Awaited<ReturnType<typeof getOrCreatePartnerPlanSettings>>) => ({
   currency: settings.currency,
   responseExpiryHours: settings.responseExpiryHours,
@@ -107,6 +121,25 @@ export const getMyPlanBilling = async (req: AuthedRequest, res: Response, next: 
 export const listMyPlanPayments = async (req: AuthedRequest, res: Response, next: NextFunction) => {
   try {
     const data = await PartnerPlanPayment.find({ partnerId: req.partnerId }).sort({ createdAt: -1 }).lean();
+
+    // Backfill: a paid record with no period dates means whatever marked it
+    // paid didn't go through confirmPartnerPlanPaymentAdmin above (e.g. a
+    // record from before this field existed, or a caller that bypassed it).
+    // Compute the same one-month/one-year window from its paid date so the
+    // plan-billing page always has something to show, and persist it so this
+    // only has to run once per record.
+    await Promise.all(
+      data
+        .filter((payment) => payment.status === "paid" && (!payment.periodStart || !payment.periodEnd))
+        .map(async (payment) => {
+          const start = payment.paidAt ? new Date(payment.paidAt) : new Date(payment.createdAt);
+          const end = computePlanPeriodEnd(start, payment.billingCycle);
+          payment.periodStart = start;
+          payment.periodEnd = end;
+          await PartnerPlanPayment.updateOne({ _id: payment._id }, { $set: { periodStart: start, periodEnd: end } });
+        }),
+    );
+
     return res.status(200).json({ data });
   } catch (error) {
     next(error);
@@ -240,17 +273,7 @@ export const confirmPartnerPlanPaymentAdmin = async (req: Request, res: Response
     const wasAlreadyApplied = existingPayment?.status === "paid";
     const paidAt = existingPayment?.paidAt || new Date();
     const resolvedPeriodStart = periodStart ? new Date(periodStart) : paidAt;
-    const resolvedPeriodEnd = periodEnd
-      ? new Date(periodEnd)
-      : new Date(
-          resolvedPeriodStart.getFullYear() + (billingCycle === "annual" ? 1 : 0),
-          resolvedPeriodStart.getMonth() + (billingCycle === "monthly" ? 1 : 0),
-          resolvedPeriodStart.getDate(),
-          resolvedPeriodStart.getHours(),
-          resolvedPeriodStart.getMinutes(),
-          resolvedPeriodStart.getSeconds(),
-          resolvedPeriodStart.getMilliseconds(),
-        );
+    const resolvedPeriodEnd = periodEnd ? new Date(periodEnd) : computePlanPeriodEnd(resolvedPeriodStart, billingCycle);
     partner.plan = plan;
     partner.billingCycle = billingCycle;
     partner.stripeCustomerId = String(stripeCustomerId || partner.stripeCustomerId || "");

@@ -1,12 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
-import { CheckCircle2, Clock3, CreditCard, Eye, Receipt, Wallet, X } from "lucide-react";
+import { CalendarClock, CalendarRange, CheckCircle2, Clock3, CreditCard, Eye, Hourglass, Receipt, Wallet, X } from "lucide-react";
 import { toast } from "sonner";
 import api from "../lib/axios";
 import { getErrorMessage } from "../lib/getErrorMessage";
 import ModuleHeader from "../components/support/ModuleHeader";
 import MetricCardGrid, { type MetricCard } from "../components/support/MetricCardGrid";
 import SupportDataTable, { type SupportColumn } from "../components/support/SupportDataTable";
-import { PlanUsageCard } from "../components/dashboard/DashboardShared";
 import UpgradePlanModal from "../components/dashboard/UpgradePlanModal";
 import { PARTNER_PLAN_LABELS, type PartnerPlanKey } from "../lib/partnerPlans";
 
@@ -98,9 +97,6 @@ const PlanBillingPage = () => {
   const paidPayments = payments.filter((payment) => payment.status === "paid");
   const totalSpent = paidPayments.reduce((sum, payment) => sum + payment.amount, 0);
   const latestPaid = paidPayments[0];
-  const periodLabel = latestPaid?.periodStart && latestPaid?.periodEnd
-    ? `${formatDate(latestPaid.periodStart)} – ${formatDate(latestPaid.periodEnd)}`
-    : null;
 
   const handlePlanRequest = async (plan: string, billingCycle: "monthly" | "annual") => {
     setSubmittingPlan(plan);
@@ -127,14 +123,14 @@ const PlanBillingPage = () => {
     return <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-700">Could not load your plan and billing details.</div>;
   }
 
-  const planLabel = PARTNER_PLAN_LABELS[billing.plan];
-  const pendingPlan = billing.planRequest?.status === "pending" ? PARTNER_PLAN_LABELS[billing.planRequest.plan as PartnerPlanKey] : null;
-
   const cards: MetricCard[] = [
     { label: "Total Payments", value: payments.length, note: "All plan invoices", icon: Receipt, tone: "bg-blue-50 text-blue-700" },
     { label: "Paid", value: paidPayments.length, note: "Successfully settled", icon: CheckCircle2, tone: "bg-emerald-50 text-emerald-600", accent: "border-l-4 border-l-emerald-500", labelTone: "text-emerald-600" },
     { label: "Pending", value: payments.filter((payment) => payment.status === "pending").length, note: "Awaiting checkout", icon: Clock3, tone: "bg-amber-50 text-amber-600", accent: "border-l-4 border-l-amber-500", labelTone: "text-amber-600" },
     { label: "Total Spent", value: `${billing.currency} ${totalSpent.toLocaleString()}`, note: "Lifetime plan spend", icon: Wallet, tone: "bg-violet-50 text-violet-600", accent: "border-l-4 border-l-violet-500", labelTone: "text-violet-600" },
+    { label: "Period Start Date", value: formatDate(latestPaid?.periodStart), note: "Start of the current paid cycle", icon: CalendarRange, tone: "bg-cyan-50 text-cyan-700", accent: "border-l-4 border-l-cyan-500", labelTone: "text-cyan-700" },
+    { label: "Period End Date", value: formatDate(latestPaid?.periodEnd), note: "End of the current paid cycle", icon: CalendarClock, tone: "bg-indigo-50 text-indigo-700", accent: "border-l-4 border-l-indigo-500", labelTone: "text-indigo-700" },
+    { label: "Days Left", value: daysLeft !== null ? Math.max(0, daysLeft) : "—", note: daysLeft !== null ? "Until this period ends" : "No active period", icon: Hourglass, tone: "bg-rose-50 text-rose-600", accent: "border-l-4 border-l-rose-500", labelTone: "text-rose-600" },
   ];
 
   const columns: SupportColumn<PlanPayment>[] = [
@@ -152,20 +148,6 @@ const PlanBillingPage = () => {
         title="Plan & Billing"
         subtitle="Review your current partner plan, monthly lead usage and past upgrade payments."
       />
-
-      {/* Same monthly lead-usage meter as the dashboard masthead; both read
-          leadsUsed/leadAllowance from GET /partners/me/plan-billing. */}
-      {/* <section className="rounded-xl border border-slate-200 bg-white p-5">
-        <PlanUsageCard
-          planLabel={planLabel}
-          leadsUsed={billing.leadsUsed}
-          leadAllowance={billing.leadAllowance}
-          pendingPlan={pendingPlan}
-          onUpgrade={() => setUpgradeOpen(true)}
-          periodLabel={periodLabel}
-          daysLeft={daysLeft}
-        />
-      </section> */}
 
       <MetricCardGrid cards={cards} />
 

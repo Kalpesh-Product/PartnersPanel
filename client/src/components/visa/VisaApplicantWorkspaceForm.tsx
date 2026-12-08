@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import {
+  ArrowRight,
   CalendarClock,
   CheckCircle2,
   ChevronDown,
@@ -45,16 +46,67 @@ const DOCUMENT_STATUS_LABELS: Record<VisaDocumentStatus, string> = {
   not_applicable: "Not applicable",
 };
 
+const APPLICATION_STAGE_GUIDANCE: Record<VisaApplicationStatus, { summary: string; nextAction: string }> = {
+  intake_pending: {
+    summary: "The traveller form has not been fully submitted yet.",
+    nextAction: "Wait for the client to finish the form before requesting documents.",
+  },
+  documents_pending: {
+    summary: "The document checklist was sent and the application is waiting on the client.",
+    nextAction: "Move forward after the client uploads the requested files.",
+  },
+  documents_under_review: {
+    summary: "Client documents are available and need a partner decision.",
+    nextAction: "Approve each file or request a corrected upload.",
+  },
+  ready_to_submit: {
+    summary: "Client details and required documents are ready for the official application.",
+    nextAction: "Complete the authority form and record the confirmed submission details.",
+  },
+  appointment_scheduled: {
+    summary: "An authority, biometrics or interview appointment has been confirmed.",
+    nextAction: "Keep the appointment details current and update the client if anything changes.",
+  },
+  submitted: {
+    summary: "The application has been submitted to the embassy, consulate or authority.",
+    nextAction: "Add the authority reference and track the application until the next response.",
+  },
+  under_review: {
+    summary: "The authority is reviewing the submitted application.",
+    nextAction: "Record requests, decisions or status changes as they arrive.",
+  },
+  additional_documents_required: {
+    summary: "More evidence is required after the initial submission.",
+    nextAction: "Request the exact missing documents and explain what the client must correct.",
+  },
+  approved: {
+    summary: "The authority approved the visa application.",
+    nextAction: "Record passport return or collection details before completing the case.",
+  },
+  rejected: {
+    summary: "The authority rejected the visa application.",
+    nextAction: "Record the decision and explain the confirmed outcome to the client.",
+  },
+  withdrawn: {
+    summary: "The application was withdrawn and will not continue through processing.",
+    nextAction: "Keep the reason in internal notes and post a client update when appropriate.",
+  },
+  completed: {
+    summary: "All partner work and final client updates are complete.",
+    nextAction: "No further application-stage changes are required.",
+  },
+};
+
 const tabs = [
-  { id: "identity", label: "Client identity", icon: UserRound },
-  { id: "travel", label: "Client travel details", icon: CalendarClock },
-  { id: "questions", label: "Visa questions", icon: ClipboardCheck },
-  { id: "documents", label: "Documents", icon: FileText },
-  { id: "submission", label: "Submission", icon: ClipboardCheck },
-  { id: "updates", label: "Notes & update", icon: MessageSquareText },
+  { id: "identity", label: "Client identity", description: "Personal and passport details", icon: UserRound },
+  { id: "travel", label: "Travel plan", description: "Trip and destination details", icon: CalendarClock },
+  { id: "questions", label: "Visa answers", description: "Submitted questionnaire", icon: ClipboardCheck },
+  { id: "documents", label: "Documents", description: "Request and review files", icon: FileText },
+  { id: "submission", label: "Submission", description: "Authority processing", icon: ClipboardCheck },
+  { id: "updates", label: "Updates & notes", description: "Client and internal notes", icon: MessageSquareText },
 ] as const;
 
-type TabId = (typeof tabs)[number]["id"];
+export type VisaApplicationTabId = (typeof tabs)[number]["id"];
 
 type Draft = {
   status: VisaApplicationStatus;
@@ -192,12 +244,13 @@ type Props = {
   application: VisaApplication;
   nextStatuses: VisaApplicationStatus[];
   saving: boolean;
+  activeTab: VisaApplicationTabId;
+  onActiveTabChange: (tab: VisaApplicationTabId) => void;
   onSave: (payload: Record<string, unknown>) => Promise<void>;
   documentsPanel?: React.ReactNode;
 };
 
-const VisaApplicantWorkspaceForm = ({ application, nextStatuses, saving, onSave, documentsPanel }: Props) => {
-  const [activeTab, setActiveTab] = useState<TabId>("identity");
+const VisaApplicantWorkspaceForm = ({ application, nextStatuses, saving, activeTab, onActiveTabChange, onSave, documentsPanel }: Props) => {
   const [draft, setDraft] = useState(() => makeDraft(application));
   const [requirementsOpen, setRequirementsOpen] = useState(false);
   const clientSubmitted = application.clientIntake?.status === "submitted";
@@ -213,18 +266,78 @@ const VisaApplicantWorkspaceForm = ({ application, nextStatuses, saving, onSave,
       draft.formStatus !== "completed" && "Official application form",
     ].filter(Boolean) as string[];
     const missingDocuments = draft.documentChecklist
-      .filter((document) => document.required && !["accepted", "not_applicable"].includes(document.status))
+      .filter((document) => (
+        document.required
+        && (Boolean(document.requestedAt) || document.status !== "not_requested")
+        && !["accepted", "not_applicable"].includes(document.status)
+      ))
       .map((document) => document.name);
     return [...missing, ...missingDocuments];
   }, [draft]);
 
-  const readinessTotal = 7 + draft.documentChecklist.filter((document) => document.required).length;
+  const readinessTotal = 7 + draft.documentChecklist.filter((document) => (
+    document.required && (Boolean(document.requestedAt) || document.status !== "not_requested")
+  )).length;
   const readinessComplete = Math.max(0, readinessTotal - missingItems.length);
   const readiness = Math.round((readinessComplete / Math.max(1, readinessTotal)) * 100);
   const unrequestedDocuments = draft.documentChecklist.filter(
     (document) => document.status === "not_requested" && !document.requestedAt,
   );
   const selectedRequirements = unrequestedDocuments.filter((document) => document.required);
+  const requestedDocuments = draft.documentChecklist.filter(
+    (document) => Boolean(document.requestedAt) || document.status !== "not_requested",
+  );
+  const documentsAwaitingClient = requestedDocuments.filter((document) =>
+    ["requested", "revision_required"].includes(document.status),
+  );
+  const documentsAwaitingReview = requestedDocuments.filter((document) =>
+    ["received", "under_review"].includes(document.status),
+  );
+  const approvedDocuments = requestedDocuments.filter((document) =>
+    ["accepted", "not_applicable"].includes(document.status),
+  );
+  const allRequestedDocumentsApproved = requestedDocuments.length > 0
+    && requestedDocuments.every((document) => ["accepted", "not_applicable"].includes(document.status));
+  const officialFormComplete = draft.formStatus === "completed";
+  const authoritySubmitted = ["submitted", "under_review", "approved", "rejected", "completed"].includes(draft.status);
+  const workflowSteps = [
+    { label: "Review client form", complete: clientSubmitted },
+    { label: "Send checklist", complete: requestedDocuments.length > 0 },
+    { label: "Approve documents", complete: allRequestedDocumentsApproved },
+    { label: "Prepare application", complete: officialFormComplete },
+    { label: "Submit to authority", complete: authoritySubmitted },
+  ];
+  const firstIncompleteWorkflowIndex = workflowSteps.findIndex((step) => !step.complete);
+  const currentWorkflowIndex = firstIncompleteWorkflowIndex === -1 ? workflowSteps.length - 1 : firstIncompleteWorkflowIndex;
+
+  const documentGuidance = (() => {
+    if (!clientSubmitted) return { title: "Waiting for the client's application form", detail: "Document requirements can be sent after the client submits their traveller details.", tone: "amber" };
+    if (!requestedDocuments.length) return { title: "Choose and send the document checklist", detail: "Select only the evidence needed for this traveller, then send the request to the client.", tone: "blue" };
+    if (documentsAwaitingReview.length) return { title: `Review ${documentsAwaitingReview.length} submitted document${documentsAwaitingReview.length === 1 ? "" : "s"}`, detail: "Open each client upload below, then approve it or request a corrected file with a clear reason.", tone: "blue" };
+    if (documentsAwaitingClient.length) return { title: `Waiting for ${documentsAwaitingClient.length} client upload${documentsAwaitingClient.length === 1 ? "" : "s"}`, detail: "The client can upload or replace files until submission. New uploads will appear in the review section below.", tone: "amber" };
+    if (allRequestedDocumentsApproved) return { title: "Document review is complete", detail: "Continue to Submission to prepare the official application and record authority details.", tone: "emerald" };
+    return { title: "Check the document review status", detail: "Resolve every requested document before preparing the official submission.", tone: "blue" };
+  })();
+  const recommendedNextStatus = (() => {
+    const candidates: VisaApplicationStatus[] = [];
+    if (["approved", "rejected"].includes(application.status)) candidates.push("completed");
+    if (application.status === "submitted") candidates.push("under_review");
+    if (application.status === "appointment_scheduled") candidates.push("submitted");
+    if (application.status === "ready_to_submit") candidates.push(draft.appointmentAt ? "appointment_scheduled" : "submitted");
+    if (["documents_pending", "additional_documents_required"].includes(application.status) && documentsAwaitingReview.length) candidates.push("documents_under_review");
+    if (application.status === "documents_under_review" && allRequestedDocumentsApproved && officialFormComplete) candidates.push("ready_to_submit");
+    if (application.status === "intake_pending" && requestedDocuments.length) candidates.push(documentsAwaitingReview.length ? "documents_under_review" : "documents_pending");
+    return candidates.find((status) => nextStatuses.includes(status)) || null;
+  })();
+  const selectedStageGuidance = APPLICATION_STAGE_GUIDANCE[draft.status];
+  const stageChanged = draft.status !== application.status;
+  const clientDetailsOpen = ["identity", "travel", "questions"].includes(activeTab);
+  const primaryNavigation: Array<{ id: string; label: string; icon: typeof UserRound; target: VisaApplicationTabId; active: boolean }> = [
+    { id: "client", label: "Client details", icon: UserRound, target: clientDetailsOpen ? activeTab : "identity", active: clientDetailsOpen },
+    { id: "documents", label: "Documents", icon: FileText, target: "documents", active: activeTab === "documents" },
+    { id: "submission", label: "Submission", icon: ClipboardCheck, target: "submission", active: activeTab === "submission" },
+    { id: "updates", label: "Updates & notes", icon: MessageSquareText, target: "updates", active: activeTab === "updates" },
+  ];
 
   const updateDocument = (key: string, update: Partial<VisaApplicationDocument>) => {
     setDraft((current) => ({
@@ -283,22 +396,60 @@ const VisaApplicantWorkspaceForm = ({ application, nextStatuses, saving, onSave,
         </div>
       </div>
 
-      <div className="border-b border-slate-100 px-3 sm:px-5">
-        <div className="flex gap-1 overflow-x-auto py-2" role="tablist" aria-label="Visa application sections">
-          {tabs.map(({ id, label, icon: Icon }) => (
+      <div className="border-b border-slate-100 bg-white px-4 sm:px-5">
+        <div className="flex gap-6 overflow-x-auto" role="tablist" aria-label="Visa application sections">
+          {primaryNavigation.map(({ id, label, icon: Icon, target, active }) => (
             <button
               key={id}
               type="button"
               role="tab"
-              aria-selected={activeTab === id}
-              onClick={() => setActiveTab(id)}
-              className={`inline-flex shrink-0 items-center gap-2 rounded-lg px-3 py-2 text-[10px] transition ${activeTab === id ? "bg-blue-50 text-blue-700" : "text-slate-500 hover:bg-slate-50 hover:text-slate-800"}`}
+              aria-selected={active}
+              onClick={() => onActiveTabChange(target)}
+              className={`inline-flex min-h-12 shrink-0 items-center gap-2 border-b-2 px-1 text-[10px] font-medium transition focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-300 ${active ? "border-blue-600 text-blue-700" : "border-transparent text-slate-500 hover:border-slate-300 hover:text-slate-800"}`}
             >
-              <Icon size={13} /> {label}
+              <Icon size={14} /> {label}
             </button>
           ))}
         </div>
+        {clientDetailsOpen ? (
+          <div className="flex flex-col gap-2 border-t border-slate-100 py-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex gap-1 overflow-x-auto" role="tablist" aria-label="Client detail sections">
+              {tabs.slice(0, 3).map(({ id, label }) => <button key={id} type="button" role="tab" aria-selected={activeTab === id} onClick={() => onActiveTabChange(id)} className={`shrink-0 rounded-lg px-3 py-2 text-[9px] transition focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-300 ${activeTab === id ? "bg-blue-50 font-medium text-blue-700" : "text-slate-500 hover:bg-slate-50 hover:text-slate-800"}`}>{label}</button>)}
+            </div>
+            <p className="text-[9px] text-slate-400">Review the client submission, then continue to Documents.</p>
+          </div>
+        ) : null}
       </div>
+
+      {activeTab === "documents" || activeTab === "submission" ? (
+        <div className="border-b border-slate-100 bg-slate-50/70 px-5 py-4">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <p className="text-[10px] font-medium uppercase tracking-[0.08em] text-[#1E3D73]">Partner workflow</p>
+              <p className="mt-1 text-[9px] text-slate-500">Follow these steps in order. Completed work stays marked when you save.</p>
+            </div>
+            <span className="rounded-full border border-slate-200 bg-white px-3 py-1 text-[9px] text-slate-500">
+              Step {Math.min(currentWorkflowIndex + 1, workflowSteps.length)} of {workflowSteps.length}
+            </span>
+          </div>
+          <div className="overflow-x-auto pb-1">
+            <ol className="flex min-w-[720px] items-start">
+              {workflowSteps.map((step, index) => {
+                const current = index === currentWorkflowIndex && !step.complete;
+                return (
+                  <li key={step.label} className="relative flex flex-1 flex-col items-center px-2 text-center">
+                    {index < workflowSteps.length - 1 ? <span className={`absolute left-[calc(50%+16px)] right-[calc(-50%+16px)] top-3 h-px ${step.complete ? "bg-emerald-300" : "bg-slate-200"}`} aria-hidden="true" /> : null}
+                    <span className={`relative z-10 flex h-6 w-6 items-center justify-center rounded-full border text-[9px] ${step.complete ? "border-emerald-600 bg-emerald-600 text-white" : current ? "border-blue-600 bg-blue-600 text-white" : "border-slate-300 bg-white text-slate-400"}`}>
+                      {step.complete ? <CheckCircle2 size={13} /> : index + 1}
+                    </span>
+                    <span className={`mt-2 text-[9px] leading-4 ${step.complete ? "text-emerald-700" : current ? "font-medium text-blue-700" : "text-slate-400"}`}>{step.label}</span>
+                  </li>
+                );
+              })}
+            </ol>
+          </div>
+        </div>
+      ) : null}
 
       <div className="p-5">
         {activeTab === "identity" ? (
@@ -320,6 +471,7 @@ const VisaApplicantWorkspaceForm = ({ application, nextStatuses, saving, onSave,
               <ReadOnlyField label="Issue date" value={draft.passport.issueDate} />
               <ReadOnlyField label="Expiry date" value={draft.passport.expiryDate} />
             </dl>
+            <div className="mt-6 flex justify-end border-t border-slate-100 pt-4"><button type="button" onClick={() => onActiveTabChange("travel")} className="inline-flex h-9 items-center gap-2 rounded-lg bg-blue-600 px-4 text-[10px] text-white hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-300">Continue to Travel plan <ArrowRight size={13} /></button></div>
           </div>
         ) : null}
 
@@ -335,6 +487,7 @@ const VisaApplicantWorkspaceForm = ({ application, nextStatuses, saving, onSave,
               <ReadOnlyField label="Sponsor name" value={draft.travelPlan.sponsorName} />
               <ReadOnlyField label="Destination address" value={draft.travelPlan.destinationAddress} wide />
             </dl>
+            <div className="mt-6 flex items-center justify-between gap-3 border-t border-slate-100 pt-4"><button type="button" onClick={() => onActiveTabChange("identity")} className="h-9 rounded-lg px-3 text-[10px] text-slate-500 hover:bg-slate-50 hover:text-slate-800">Back to Identity</button><button type="button" onClick={() => onActiveTabChange("questions")} className="inline-flex h-9 items-center gap-2 rounded-lg bg-blue-600 px-4 text-[10px] text-white hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-300">Continue to Visa answers <ArrowRight size={13} /></button></div>
           </div>
         ) : null}
 
@@ -352,57 +505,122 @@ const VisaApplicantWorkspaceForm = ({ application, nextStatuses, saving, onSave,
               })}
               {!draft.questionnaire.length ? <div className="rounded-xl border border-dashed border-slate-300 p-6 text-center text-[10px] text-slate-500">No questionnaire has been generated for this application yet.</div> : null}
             </div>
+            <div className="flex items-center justify-between gap-3 border-t border-slate-100 pt-4"><button type="button" onClick={() => onActiveTabChange("travel")} className="h-9 rounded-lg px-3 text-[10px] text-slate-500 hover:bg-slate-50 hover:text-slate-800">Back to Travel plan</button><button type="button" onClick={() => onActiveTabChange("documents")} className="inline-flex h-9 items-center gap-2 rounded-lg bg-blue-600 px-4 text-[10px] text-white hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-300">Continue to Documents <ArrowRight size={13} /></button></div>
           </div>
         ) : null}
 
         {activeTab === "documents" ? (
-          <div>
-            <div className="mb-4"><h3 className="text-[12px] text-slate-800">Document requirements for this traveller</h3><p className="mt-1 max-w-3xl text-[10px] leading-5 text-slate-500">Select from the checklist configured for this Visa type and route. The client uploads each requested file in Nomads, and submitted files appear below for review.</p></div>
-            <div className="relative mb-4 rounded-xl border border-blue-100 bg-blue-50/60 p-4">
-              <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-                <div>
-                  <p className="text-[11px] text-[#1E3D73]">Request documents from the client</p>
-                  <p className="mt-1 text-[9px] leading-4 text-blue-800/70">Select requirements below and send them once. The application will wait on the client until the documents are received.</p>
+          <div className="space-y-6">
+            <div className={`rounded-xl border p-4 ${documentGuidance.tone === "emerald" ? "border-emerald-200 bg-emerald-50" : documentGuidance.tone === "amber" ? "border-amber-200 bg-amber-50" : "border-blue-200 bg-blue-50"}`}>
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div className="flex items-start gap-3">
+                  <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${documentGuidance.tone === "emerald" ? "bg-emerald-600 text-white" : documentGuidance.tone === "amber" ? "bg-amber-100 text-amber-700" : "bg-blue-600 text-white"}`}>
+                    {documentGuidance.tone === "emerald" ? <CheckCircle2 size={16} /> : <FileText size={16} />}
+                  </span>
+                  <div>
+                    <p className="text-[11px] font-medium text-slate-800">{documentGuidance.title}</p>
+                    <p className="mt-1 max-w-3xl text-[9px] leading-4 text-slate-600">{documentGuidance.detail}</p>
+                  </div>
                 </div>
-                <div className="flex flex-col gap-2 sm:flex-row">
-                  <button type="button" onClick={() => setRequirementsOpen((open) => !open)} aria-expanded={requirementsOpen} className="inline-flex h-10 min-w-56 items-center justify-between gap-3 rounded-lg border border-blue-200 bg-white px-3 text-[10px] text-slate-700 outline-none focus:ring-2 focus:ring-blue-200">
-                    <span>{selectedRequirements.length ? `${selectedRequirements.length} selected` : "Select document requirements"}</span>
-                    <ChevronDown size={14} className={`transition-transform ${requirementsOpen ? "rotate-180" : ""}`} />
+                {allRequestedDocumentsApproved ? (
+                  <button type="button" onClick={() => onActiveTabChange("submission")} className="inline-flex h-9 shrink-0 items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 text-[10px] text-white hover:bg-blue-700">
+                    Continue to Submission <ArrowRight size={13} />
                   </button>
-                   <button type="button" disabled={saving || !clientSubmitted || !selectedRequirements.length} onClick={() => void submit(true)} className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 text-[10px] text-white transition hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-300 disabled:cursor-not-allowed disabled:opacity-50"><Send size={13} /> {saving ? "Sending..." : `Send ${selectedRequirements.length || ""} request${selectedRequirements.length === 1 ? "" : "s"}`}</button>
+                ) : null}
+              </div>
+            </div>
+
+            <section aria-labelledby="document-requirements-heading" className="rounded-xl border border-slate-200">
+              <div className="border-b border-slate-100 px-4 py-4 sm:px-5">
+                <div className="flex flex-col gap-4 xl:flex-row xl:items-center xl:justify-between">
+                  <div className="flex items-start gap-3">
+                    <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-blue-600 text-[10px] text-white">1</span>
+                    <div>
+                      <h3 id="document-requirements-heading" className="text-[11px] text-slate-800">Select and send requirements</h3>
+                      <p className="mt-1 text-[9px] leading-4 text-slate-500">Choose the evidence this traveller must provide. Instructions can be edited until the request is sent.</p>
+                    </div>
+                  </div>
+                  <div className="flex flex-col gap-2 sm:flex-row">
+                    <button type="button" onClick={() => setRequirementsOpen((open) => !open)} aria-expanded={requirementsOpen} className="inline-flex h-10 min-w-56 items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white px-3 text-[10px] text-slate-700 outline-none focus:ring-2 focus:ring-blue-200">
+                      <span>{selectedRequirements.length ? `${selectedRequirements.length} selected` : "Select document requirements"}</span>
+                      <ChevronDown size={14} className={`transition-transform ${requirementsOpen ? "rotate-180" : ""}`} />
+                    </button>
+                    <button type="button" disabled={saving || !clientSubmitted || !selectedRequirements.length} onClick={() => void submit(true)} className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 text-[10px] text-white transition hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-300 disabled:cursor-not-allowed disabled:opacity-50"><Send size={13} /> {saving ? "Sending..." : `Send ${selectedRequirements.length || ""} request${selectedRequirements.length === 1 ? "" : "s"}`}</button>
+                  </div>
+                </div>
+                {!clientSubmitted ? <p className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[9px] leading-4 text-amber-800">Waiting for the client to submit the application form. Requirements cannot be sent yet.</p> : null}
+                {requirementsOpen ? <div className="mt-3 grid max-h-64 grid-cols-1 gap-2 overflow-y-auto rounded-lg border border-slate-200 bg-slate-50 p-2 sm:grid-cols-2">
+                  {unrequestedDocuments.length ? unrequestedDocuments.map((document) => <label key={document.key} className="flex cursor-pointer items-start gap-2 rounded-lg bg-white px-3 py-2.5 hover:bg-blue-50"><input type="checkbox" checked={document.required} onChange={(event) => updateDocument(document.key, { required: event.target.checked })} className="mt-0.5 h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500" /><span><span className="block text-[10px] text-slate-700">{document.name || "Untitled custom requirement"}</span><span className="mt-0.5 block text-[8px] text-slate-400">{document.category || "Other"}</span></span></label>) : <p className="col-span-full px-3 py-5 text-center text-[10px] text-slate-500">All configured requirements have already been sent.</p>}
+                </div> : null}
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[760px] text-left">
+                  <thead className="bg-slate-50 text-[9px] uppercase tracking-[0.08em] text-slate-500"><tr><th className="px-4 py-3">Document</th><th className="px-4 py-3">Category</th><th className="px-4 py-3">Requirement</th><th className="px-4 py-3">Current status</th><th className="px-4 py-3">Client instruction</th></tr></thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {draft.documentChecklist.map((document) => {
+                      const requestLocked = Boolean(document.requestedAt) || document.status !== "not_requested";
+                      return <tr key={document.key} className="align-middle text-[10px] text-slate-700">
+                        <td className="px-4 py-3"><p className="min-w-44 text-[10px] text-slate-700">{document.name}</p></td>
+                        <td className="px-4 py-3 text-slate-500">{document.category || "Supporting evidence"}</td>
+                        <td className="px-4 py-3"><span className={`inline-flex rounded-full border px-2.5 py-1 text-[8px] ${requestLocked ? "border-blue-200 bg-blue-50 text-blue-700" : document.required ? "border-slate-200 bg-slate-50 text-slate-700" : "border-slate-200 bg-white text-slate-400"}`}>{requestLocked ? "Sent" : document.required ? "Selected" : "Optional"}</span></td>
+                        <td className="px-4 py-3"><span className={`inline-flex rounded-full border px-2.5 py-1 text-[8px] ${["accepted", "not_applicable"].includes(document.status) ? "border-emerald-200 bg-emerald-50 text-emerald-700" : ["received", "under_review"].includes(document.status) ? "border-blue-200 bg-blue-50 text-blue-700" : ["requested", "revision_required"].includes(document.status) ? "border-amber-200 bg-amber-50 text-amber-700" : "border-slate-200 bg-slate-50 text-slate-500"}`}>{DOCUMENT_STATUS_LABELS[document.status]}</span></td>
+                        <td className="px-4 py-3"><input aria-label={`Note for ${document.name || "document"}`} disabled={requestLocked} value={document.note || ""} onChange={(event) => updateDocument(document.key, { note: event.target.value })} placeholder={requestLocked ? "Sent with request" : "Optional instruction for client"} className="h-9 w-full min-w-48 rounded-lg border border-slate-200 px-2.5 outline-none focus:border-blue-500 disabled:bg-slate-50 disabled:text-slate-500" /></td>
+                      </tr>;
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+
+            <section aria-labelledby="client-document-review-heading" className="rounded-xl border border-slate-200 p-4 sm:p-5">
+              <div className="mb-4 flex items-start gap-3">
+                <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-blue-600 text-[10px] text-white">2</span>
+                <div>
+                  <h3 id="client-document-review-heading" className="text-[11px] text-slate-800">Review client uploads</h3>
+                  <p className="mt-1 text-[9px] leading-4 text-slate-500">The client uploads requested files in Nomads. Review each file here, then approve it or request a corrected upload.</p>
                 </div>
               </div>
-               {!clientSubmitted ? <p className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[9px] leading-4 text-amber-800">Document requests become available after the client submits the application form.</p> : null}
-              {requirementsOpen ? <div className="mt-3 grid max-h-64 grid-cols-1 gap-2 overflow-y-auto rounded-lg border border-blue-100 bg-white p-2 sm:grid-cols-2">
-                {unrequestedDocuments.length ? unrequestedDocuments.map((document) => <label key={document.key} className="flex cursor-pointer items-start gap-2 rounded-lg px-3 py-2.5 hover:bg-blue-50"><input type="checkbox" checked={document.required} onChange={(event) => updateDocument(document.key, { required: event.target.checked })} className="mt-0.5 h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500" /><span><span className="block text-[10px] text-slate-700">{document.name || "Untitled custom requirement"}</span><span className="mt-0.5 block text-[8px] text-slate-400">{document.category || "Other"}</span></span></label>) : <p className="col-span-full px-3 py-5 text-center text-[10px] text-slate-500">All current requirements have already been sent. Add a custom requirement if more evidence is needed.</p>}
-              </div> : null}
-            </div>
-            <div className="overflow-x-auto rounded-xl border border-slate-200">
-              <table className="w-full min-w-[760px] text-left">
-                <thead className="bg-slate-50 text-[9px] uppercase tracking-[0.08em] text-slate-500"><tr><th className="px-4 py-3">Document</th><th className="px-4 py-3">Category</th><th className="px-4 py-3">Required</th><th className="px-4 py-3">Review status</th><th className="px-4 py-3">Instruction / note</th></tr></thead>
-                <tbody className="divide-y divide-slate-100">
-                  {draft.documentChecklist.map((document) => {
-                    const requestLocked = Boolean(document.requestedAt) || document.status !== "not_requested";
-                    return <tr key={document.key} className="align-top text-[10px] text-slate-700">
-                      <td className="px-4 py-3"><p className="min-w-44 py-2 text-[10px] text-slate-700">{document.name}</p></td>
-                      <td className="px-4 py-3"><p className="py-2 text-[10px] text-slate-500">{document.category || "Supporting evidence"}</p></td>
-                      <td className="px-4 py-3"><label className="inline-flex items-center gap-2"><input type="checkbox" disabled={requestLocked} checked={document.required} onChange={(event) => updateDocument(document.key, { required: event.target.checked })} className="h-4 w-4 rounded border-slate-300 text-blue-600 disabled:opacity-50" /> <span>{requestLocked ? "Sent" : document.required ? "Selected" : "Optional"}</span></label></td>
-                      <td className="px-4 py-3"><select aria-label={`Status for ${document.name || "document"}`} disabled={!requestLocked} value={document.status} onChange={(event) => updateDocument(document.key, { status: event.target.value as VisaDocumentStatus })} className="h-9 w-full rounded-lg border border-slate-200 bg-white px-2.5 outline-none focus:border-blue-500 disabled:bg-slate-50 disabled:text-slate-400">{Object.entries(DOCUMENT_STATUS_LABELS).filter(([value]) => requestLocked ? value !== "not_requested" : value === "not_requested").map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></td>
-                      <td className="px-4 py-3"><input aria-label={`Note for ${document.name || "document"}`} value={document.note || ""} onChange={(event) => updateDocument(document.key, { note: event.target.value })} className="h-9 w-full min-w-48 rounded-lg border border-slate-200 px-2.5 outline-none focus:border-blue-500" /></td>
-                    </tr>;
-                  })}
-                </tbody>
-              </table>
-            </div>
-            {documentsPanel ? <div className="mt-5">{documentsPanel}</div> : null}
+              <div className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
+                {[{ label: "Requested", value: requestedDocuments.length }, { label: "Waiting on client", value: documentsAwaitingClient.length }, { label: "Ready to review", value: documentsAwaitingReview.length }, { label: "Approved", value: approvedDocuments.length }].map((item) => <div key={item.label} className="rounded-lg bg-slate-50 px-3 py-2.5"><p className="text-[13px] text-slate-800">{item.value}</p><p className="mt-0.5 text-[8px] text-slate-500">{item.label}</p></div>)}
+              </div>
+              {documentsPanel || <p className="rounded-lg border border-dashed border-slate-300 px-4 py-6 text-center text-[10px] text-slate-500">Client uploads will appear here after the requirements are sent.</p>}
+            </section>
           </div>
         ) : null}
 
         {activeTab === "submission" ? (
           <div className="space-y-8">
-            <div>
-              <h3 className="text-[12px] text-slate-800">Application and authority submission</h3>
-              <p className="mt-1 max-w-3xl text-[10px] leading-5 text-slate-500">Track the official submission without recreating the government process here. Record only the latest verified details that WONO and the client need to follow.</p>
+            <div className={`rounded-xl border p-4 ${!allRequestedDocumentsApproved ? "border-amber-200 bg-amber-50" : authoritySubmitted ? "border-emerald-200 bg-emerald-50" : "border-blue-200 bg-blue-50"}`}>
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div className="flex items-start gap-3">
+                  <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${authoritySubmitted ? "bg-emerald-600 text-white" : !allRequestedDocumentsApproved ? "bg-amber-100 text-amber-700" : "bg-blue-600 text-white"}`}>
+                    {authoritySubmitted ? <CheckCircle2 size={16} /> : <ClipboardCheck size={16} />}
+                  </span>
+                  <div>
+                    <h3 className="text-[11px] font-medium text-slate-800">
+                      {!allRequestedDocumentsApproved ? "Finish document review before submission" : authoritySubmitted ? "Authority submission is being tracked" : officialFormComplete ? "Update the application stage when submitted" : "Prepare the official visa application"}
+                    </h3>
+                    <p className="mt-1 max-w-3xl text-[9px] leading-4 text-slate-600">
+                      {!allRequestedDocumentsApproved
+                        ? "Approve every required client document or mark it not applicable. This prevents an incomplete application from moving forward."
+                        : authoritySubmitted
+                          ? "Keep the authority reference, appointments and client-facing progress updates current until a decision is recorded."
+                          : officialFormComplete
+                            ? "Record the authority reference and appointment details, select the correct Application stage below, then save."
+                            : "Complete the government or embassy form outside WONO, then set Official form status to Completed and save this workspace."}
+                    </p>
+                  </div>
+                </div>
+                {!allRequestedDocumentsApproved ? <button type="button" onClick={() => onActiveTabChange("documents")} className="inline-flex h-9 shrink-0 items-center justify-center gap-2 rounded-lg border border-amber-300 bg-white px-4 text-[10px] text-amber-800 hover:bg-amber-50">Review documents <ArrowRight size={13} /></button> : null}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+              {[
+                { number: 1, title: "Prepare official form", detail: "Use the verified client details and approved documents on the relevant authority website or offline form.", complete: officialFormComplete },
+                { number: 2, title: "Record appointments and fees", detail: "Add only confirmed authority fees, biometrics, interview and passport-handling details.", complete: Boolean(draft.appointmentAt) || draft.governmentFee.status !== "not_recorded" },
+                { number: 3, title: "Update stage and client", detail: "Choose the correct application stage below, save it, then post a client update when action is required.", complete: authoritySubmitted },
+              ].map((step) => <div key={step.number} className={`rounded-xl border p-4 ${step.complete ? "border-emerald-200 bg-emerald-50/60" : "border-slate-200 bg-white"}`}><div className="flex items-start gap-3"><span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[9px] ${step.complete ? "bg-emerald-600 text-white" : "bg-slate-100 text-slate-600"}`}>{step.complete ? <CheckCircle2 size={13} /> : step.number}</span><div><p className="text-[10px] text-slate-800">{step.title}</p><p className="mt-1 text-[9px] leading-4 text-slate-500">{step.detail}</p></div></div></div>)}
             </div>
 
             <section aria-labelledby="authority-details-heading">
@@ -459,16 +677,49 @@ const VisaApplicantWorkspaceForm = ({ application, nextStatuses, saving, onSave,
         ) : null}
       </div>
 
-      <div className="border-t border-slate-100 bg-slate-50 px-5 py-4">
-        <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-2"><CheckCircle2 size={14} className={missingItems.length ? "text-amber-500" : "text-emerald-600"} /><p className="text-[10px] text-slate-700">{missingItems.length ? `${missingItems.length} readiness item${missingItems.length === 1 ? "" : "s"} remaining` : "Ready for submission"}</p></div>
-            {missingItems.length ? <p className="mt-1 truncate text-[9px] text-slate-500" title={missingItems.join(", ")}>{missingItems.slice(0, 4).join(" · ")}{missingItems.length > 4 ? ` · +${missingItems.length - 4} more` : ""}</p> : null}
+      <div className="border-t border-slate-200 bg-slate-50 px-4 py-5 sm:px-5">
+        <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+          <div>
+            <h3 className="text-[11px] font-medium text-[#1E3D73]">Update application stage</h3>
+            <p className="mt-1 max-w-2xl text-[9px] leading-4 text-slate-500">Choose a new stage only after that event has actually happened. Saving updates the tracked stage for this traveller.</p>
           </div>
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
-            <label className={`${labelClass} min-w-56`}>Application stage<select value={draft.status} disabled={!nextStatuses.length} onChange={(event) => setDraft({ ...draft, status: event.target.value as VisaApplicationStatus })} className={fieldClass}><option value={application.status}>{VISA_APPLICATION_STATUS_LABELS[application.status]}</option>{nextStatuses.map((status) => <option key={status} value={status}>{VISA_APPLICATION_STATUS_LABELS[status]}</option>)}</select></label>
-            <button type="button" disabled={saving} onClick={() => void submit()} className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 text-[10px] text-white transition hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-300 disabled:cursor-not-allowed disabled:opacity-50"><Save size={14} /> {saving ? "Saving..." : "Save application"}</button>
+          <div className="flex items-center gap-2">
+            <CheckCircle2 size={14} className={missingItems.length ? "text-amber-500" : "text-emerald-600"} />
+            <p className="text-[9px] text-slate-600">{missingItems.length ? `${missingItems.length} readiness item${missingItems.length === 1 ? "" : "s"} remaining` : "Submission requirements complete"}</p>
           </div>
+        </div>
+
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(220px,0.7fr)_32px_minmax(320px,1fr)] lg:items-stretch">
+          <div className="rounded-xl border border-slate-200 bg-white p-4">
+            <p className="text-[8px] font-medium uppercase tracking-[0.08em] text-slate-400">Current stage</p>
+            <div className="mt-2 flex items-center gap-2">
+              <span className={`inline-flex rounded-full border px-2.5 py-1 text-[9px] ${visaApplicationStatusTone(application.status)}`}>{VISA_APPLICATION_STATUS_LABELS[application.status]}</span>
+            </div>
+            <p className="mt-3 text-[9px] leading-4 text-slate-600">{APPLICATION_STAGE_GUIDANCE[application.status].summary}</p>
+          </div>
+
+          <div className="hidden items-center justify-center text-slate-300 lg:flex"><ArrowRight size={17} /></div>
+
+          <div className="rounded-xl border border-blue-200 bg-white p-4">
+            <label className="text-[9px] font-medium text-slate-700" htmlFor={`application-stage-${application.applicationRef}`}>Move application to</label>
+            <select id={`application-stage-${application.applicationRef}`} value={draft.status} disabled={!nextStatuses.length} onChange={(event) => setDraft({ ...draft, status: event.target.value as VisaApplicationStatus })} className="mt-2 h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-[10px] text-slate-700 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100 disabled:bg-slate-100 disabled:text-slate-400">
+              <option value={application.status}>Keep current stage — {VISA_APPLICATION_STATUS_LABELS[application.status]}</option>
+              {nextStatuses.map((status) => <option key={status} value={status}>{VISA_APPLICATION_STATUS_LABELS[status]}{status === recommendedNextStatus ? " — Recommended next" : ""}</option>)}
+            </select>
+            <div className={`mt-3 rounded-lg border px-3 py-2.5 ${stageChanged ? "border-blue-100 bg-blue-50" : "border-slate-100 bg-slate-50"}`}>
+              <p className="text-[9px] font-medium text-slate-700">{stageChanged ? `After saving: ${VISA_APPLICATION_STATUS_LABELS[draft.status]}` : "No stage change selected"}</p>
+              <p className="mt-1 text-[9px] leading-4 text-slate-600">{selectedStageGuidance.summary}</p>
+              <p className="mt-1 text-[8px] leading-4 text-slate-500"><span className="font-medium text-slate-600">Partner action:</span> {selectedStageGuidance.nextAction}</p>
+            </div>
+          </div>
+        </div>
+
+        {missingItems.length ? <p className="mt-3 text-[9px] leading-4 text-slate-500" title={missingItems.join(", ")}><span className="font-medium text-slate-600">Still required:</span> {missingItems.slice(0, 5).join(" · ")}{missingItems.length > 5 ? ` · +${missingItems.length - 5} more` : ""}</p> : null}
+
+        <div className="mt-4 flex justify-end">
+          <button type="button" disabled={saving} onClick={() => void submit()} className="inline-flex min-h-10 items-center justify-center gap-2 rounded-lg bg-blue-600 px-5 text-[10px] text-white transition hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-300 disabled:cursor-not-allowed disabled:opacity-50">
+            <Save size={14} /> {saving ? "Saving application..." : stageChanged ? `Save as ${VISA_APPLICATION_STATUS_LABELS[draft.status]}` : "Save workspace updates"}
+          </button>
         </div>
       </div>
     </section>

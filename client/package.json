@@ -20,6 +20,7 @@
     "axios": "^1.21.1",
     "country-state-city": "^3.2.1",
     "dayjs": "^1.11.23",
+    "driver.js": "^1.8.0",
     "lucide-react": "^1.82.0",
     "react": "^19.3.1",
     "react-apexcharts": "^1.7.0",

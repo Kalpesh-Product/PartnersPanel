@@ -15,6 +15,8 @@ import ScrollToTopButton from "../components/ScrollToTopButton";
 import PageSkeleton from "../components/ui/Skeleton";
 import NotificationPermissionBanner from "../components/NotificationPermissionBanner";
 import { useRealtimeNotifications } from "../hooks/useRealtimeNotifications";
+import PageGuideButton from "../tours/PageGuideButton";
+import usePageTour from "../tours/usePageTour";
 
 const BANNER_DISMISS_KEY = "wono:hide-notification-banner";
 
@@ -30,6 +32,7 @@ const AppLayout = () => {
   const [profile, setProfile] = useState<ShellProfile | null>(null);
   const [loading, setLoading] = useState(true);
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const { isTourAvailable, startCurrentTour } = usePageTour(profile?.email);
 
   const loadProfile = async () => {
     const { data } = await api.get("/partners/me");
@@ -257,7 +260,9 @@ const AppLayout = () => {
         ) : null}
 
         <main className="min-w-0 flex-1 bg-[#F7F8FA] p-3">
-          <Breadcrumb items={trailFor(pathname, hash)} />
+          <div data-tour="breadcrumb">
+            <Breadcrumb items={trailFor(pathname, hash)} />
+          </div>
           {showPermissionBanner ? (
             <div className="mt-2">
               <NotificationPermissionBanner
@@ -268,9 +273,10 @@ const AppLayout = () => {
               />
             </div>
           ) : null}
-          <div className="mt-2 rounded-xl border-2 border-slate-200 bg-white p-4 text-[12px] text-[#0F172A]">
+          <div data-tour="page-content" className="mt-2 rounded-xl border-2 border-slate-200 bg-white p-4 text-[12px] text-[#0F172A]">
             <ShellContext.Provider value={{ profile, services, setProfile, refreshProfile: loadProfile }}>
               <Outlet />
+              <PageGuideButton available={isTourAvailable} onStart={startCurrentTour} />
             </ShellContext.Provider>
           </div>
         </main>

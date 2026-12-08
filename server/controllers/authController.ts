@@ -99,11 +99,12 @@ const issueTokens = (partner: { _id: unknown; email: string }) => {
 
 const refreshCookieOptions = {
   httpOnly: true,
-  secure: process.env.NODE_ENV === "production",
-  sameSite: "lax" as const,
+  secure: true,
+  sameSite: "none" as const,
   maxAge: 7 * 24 * 60 * 60 * 1000,
 };
 
+const REFRESH_GRACE_MS = 10 * 1000;
 const MAX_FAILED_LOGIN_ATTEMPTS = 5;
 const LOCK_DURATION_MS = 15 * 60 * 1000;
 
@@ -121,6 +122,8 @@ export const login = async (req: Request, res: Response, next: NextFunction) => 
     if (!partner) return res.status(genericFailure.status).json({ message: genericFailure.message });
     if (!partner.isActive) {
       partner.refreshToken = "";
+      partner.previousRefreshToken = "";
+      partner.previousRefreshTokenExpires = null;
       await partner.save();
       res.clearCookie("partnerRefreshToken", refreshCookieOptions);
       return res.status(403).json({
@@ -146,6 +149,8 @@ export const login = async (req: Request, res: Response, next: NextFunction) => 
     partner.lockUntil = null;
     const { accessToken, refreshToken } = issueTokens(partner);
     partner.refreshToken = refreshToken;
+    partner.previousRefreshToken = "";
+    partner.previousRefreshTokenExpires = null;
     await partner.save();
 
     res.cookie("partnerRefreshToken", refreshToken, refreshCookieOptions);
@@ -189,11 +194,21 @@ export const refresh = async (req: Request, res: Response, next: NextFunction) =
       return res.status(403).json({ message: "Invalid or expired refresh token." });
     }
 
-    const partner = await Partner.findOne({ _id: decoded.partnerId, refreshToken });
+    const partner = await Partner.findById(decoded.partnerId);
     if (!partner) return res.status(403).json({ message: "Invalid refresh token." });
+
+    const isCurrent = partner.refreshToken === refreshToken;
+    const isRecentPrevious =
+      !isCurrent &&
+      partner.previousRefreshToken === refreshToken &&
+      !!partner.previousRefreshTokenExpires &&
+      partner.previousRefreshTokenExpires.getTime() > Date.now();
+    if (!isCurrent && !isRecentPrevious) return res.status(403).json({ message: "Invalid refresh token." });
 
     if (!partner.isActive) {
       partner.refreshToken = "";
+      partner.previousRefreshToken = "";
+      partner.previousRefreshTokenExpires = null;
       await partner.save();
       res.clearCookie("partnerRefreshToken", refreshCookieOptions);
       return res.status(403).json({
@@ -201,7 +216,22 @@ export const refresh = async (req: Request, res: Response, next: NextFunction) =
       });
     }
 
+    // A request riding the grace-window token just needs a fresh access
+    // token — the cookie/DB token already got rotated by the request that
+    // won the race, so resend that one instead of rotating again.
+    if (isRecentPrevious) {
+      const accessToken = jwt.sign(
+        { partnerId: partner._id, email: partner.email },
+        accessSecret(),
+        { expiresIn: ACCESS_TOKEN_EXPIRY },
+      );
+      res.cookie("partnerRefreshToken", partner.refreshToken, refreshCookieOptions);
+      return res.status(200).json({ accessToken });
+    }
+
     const { accessToken, refreshToken: newRefreshToken } = issueTokens(partner);
+    partner.previousRefreshToken = partner.refreshToken;
+    partner.previousRefreshTokenExpires = new Date(Date.now() + REFRESH_GRACE_MS);
     partner.refreshToken = newRefreshToken;
     await partner.save();
 
@@ -217,7 +247,10 @@ export const logout = async (req: Request, res: Response, next: NextFunction) =>
   try {
     const refreshToken = req.cookies?.partnerRefreshToken;
     if (refreshToken) {
-      await Partner.findOneAndUpdate({ refreshToken }, { $set: { refreshToken: "" } });
+      await Partner.findOneAndUpdate(
+        { refreshToken },
+        { $set: { refreshToken: "", previousRefreshToken: "", previousRefreshTokenExpires: null } },
+      );
     }
     res.clearCookie("partnerRefreshToken", refreshCookieOptions);
     return res.status(200).json({ message: "Logged out." });

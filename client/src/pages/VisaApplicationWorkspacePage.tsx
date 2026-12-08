@@ -2,8 +2,9 @@ import { useEffect, useMemo, useState } from "react";
 import { CheckCircle2, Clock3, ExternalLink, FileCheck2, Plane, Send, UserRound } from "lucide-react";
 import { useNavigate, useParams } from "react-router-dom";
 import { toast } from "sonner";
+import MetricCardGrid, { type MetricCard } from "../components/support/MetricCardGrid";
 import CaseDocumentRequestsPanel from "../components/visa/CaseDocumentRequestsPanel";
-import VisaApplicantWorkspaceForm from "../components/visa/VisaApplicantWorkspaceForm";
+import VisaApplicantWorkspaceForm, { type VisaApplicationTabId } from "../components/visa/VisaApplicantWorkspaceForm";
 import api from "../lib/axios";
 import { getErrorMessage } from "../lib/getErrorMessage";
 import {
@@ -53,6 +54,7 @@ const VisaApplicationWorkspacePage = () => {
   const [progressMessage, setProgressMessage] = useState("");
   const [postingProgress, setPostingProgress] = useState(false);
   const [completing, setCompleting] = useState(false);
+  const [activeApplicationTabs, setActiveApplicationTabs] = useState<Record<string, VisaApplicationTabId>>({});
 
   useEffect(() => {
     let active = true;
@@ -70,10 +72,51 @@ const VisaApplicationWorkspacePage = () => {
   }, [caseRef]);
 
   const applications = record?.visaApplications || [];
-  const completedApplications = applications.filter((application) => ["completed", "withdrawn"].includes(application.status)).length;
+  const completedApplications = applications.filter((application) => application.status === "completed").length;
   const submittedApplications = applications.filter((application) => ["submitted", "under_review", "approved", "rejected", "completed"].includes(application.status)).length;
   const pendingDocuments = record?.documentRequests?.filter((document) => ["requested", "reupload_requested"].includes(document.status)).length || 0;
   const submittedIntakes = applications.filter((application) => application.clientIntake?.status === "submitted").length;
+  const totalApplicants = Math.max(1, Number(record?.requestDetails.travellers) || 1);
+  const activeApplications = applications.filter((application) => !["completed", "withdrawn"].includes(application.status)).length;
+  const formsAwaitingClient = Math.max(0, totalApplicants - submittedIntakes);
+  const applicationMetrics: MetricCard[] = [
+    {
+      label: "Travellers",
+      value: totalApplicants,
+      note: `${submittedIntakes} of ${totalApplicants} forms received`,
+      icon: UserRound,
+      tone: "bg-blue-50 text-blue-600",
+      accent: "border-l-4 border-l-blue-500",
+      labelTone: "text-blue-600",
+    },
+    {
+      label: "Applications Started",
+      value: applications.length,
+      note: formsAwaitingClient ? `${formsAwaitingClient} waiting on client details` : "All traveller forms received",
+      icon: Plane,
+      tone: "bg-violet-50 text-violet-600",
+      accent: "border-l-4 border-l-violet-500",
+      labelTone: "text-violet-600",
+    },
+    {
+      label: "Submitted to Authority",
+      value: submittedApplications,
+      note: submittedApplications ? "Official processing has started" : "No authority submissions yet",
+      icon: Send,
+      tone: "bg-amber-50 text-amber-600",
+      accent: "border-l-4 border-l-amber-500",
+      labelTone: "text-amber-600",
+    },
+    {
+      label: "Completed",
+      value: completedApplications,
+      note: activeApplications ? `${activeApplications} application${activeApplications === 1 ? "" : "s"} still active` : "No active applications remaining",
+      icon: CheckCircle2,
+      tone: "bg-emerald-50 text-emerald-600",
+      accent: "border-l-4 border-l-emerald-500",
+      labelTone: "text-emerald-600",
+    },
+  ];
   const paymentEvent = useMemo(
     () => [...(record?.timeline || [])].reverse().find((event) => event.event === "payment_confirmed"),
     [record?.timeline],
@@ -142,9 +185,9 @@ const VisaApplicationWorkspacePage = () => {
 
   return (
     <div className="flex flex-col gap-4 font-pmedium">
-      <header className="rounded-xl border border-slate-200 bg-white px-5 py-4 shadow-sm">
+      <header data-tour="case-header" className="rounded-xl border border-slate-200 bg-white px-5 py-4 shadow-sm">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-          <div><div className="flex flex-wrap items-center gap-2"><h1 className="text-[20px] uppercase tracking-tight text-[#1E3D73]">{record.caseRef}</h1><span className="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[9px] uppercase tracking-[0.06em] text-emerald-700">Payment completed</span></div><p className="mt-1 text-[10px] text-slate-500">{record.clientSnapshot.fullName} · {record.requestDetails.visaType || "Visa Support"} · {[record.requestDetails.destinationCountry, record.requestDetails.destinationState].filter(Boolean).join(", ") || "Destination pending"}</p></div>
+          <div><div className="flex flex-wrap items-center gap-2"><h1 data-page-title className="text-[20px] uppercase tracking-tight text-[#1E3D73]">{record.caseRef}</h1><span className="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[9px] uppercase tracking-[0.06em] text-emerald-700">Payment completed</span></div><p className="mt-1 text-[10px] text-slate-500">{record.clientSnapshot.fullName} · {record.requestDetails.visaType || "Visa Support"} · {[record.requestDetails.destinationCountry, record.requestDetails.destinationState].filter(Boolean).join(", ") || "Destination pending"}</p></div>
           <div className="flex flex-col items-start gap-2 sm:items-end">
             <p className="text-[9px] text-slate-400">Travel date: <span className="text-slate-700">{formatDate(record.requestDetails.travelDate)}</span></p>
             {invoiceUrl ? <a href={invoiceUrl} target="_blank" rel="noreferrer" className="inline-flex min-h-9 items-center justify-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 text-[10px] text-emerald-700 hover:bg-emerald-100"><ExternalLink size={12} /> View payment invoice</a> : null}
@@ -152,9 +195,7 @@ const VisaApplicationWorkspacePage = () => {
         </div>
       </header>
 
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        {[{ label: "Applicants", value: Math.max(1, Number(record.requestDetails.travellers) || 1), icon: UserRound, tone: "text-blue-600 bg-blue-50" }, { label: "Applications started", value: applications.length, icon: Plane, tone: "text-violet-600 bg-violet-50" }, { label: "Submitted", value: submittedApplications, icon: Send, tone: "text-amber-600 bg-amber-50" }, { label: "Completed", value: completedApplications, icon: CheckCircle2, tone: "text-emerald-600 bg-emerald-50" }].map(({ label, value, icon: Icon, tone }) => <div key={label} className="rounded-xl border border-slate-200 bg-white p-4"><span className={`flex h-8 w-8 items-center justify-center rounded-lg ${tone}`}><Icon size={15} /></span><p className="mt-3 text-xl text-slate-900">{value}</p><p className="mt-0.5 text-[9px] text-slate-500">{label}</p></div>)}
-      </div>
+      <MetricCardGrid cards={applicationMetrics} />
 
       {!applications.length || submittedIntakes < applications.length ? (
         <section className="rounded-xl border border-blue-200 bg-blue-50 p-5">
@@ -162,7 +203,7 @@ const VisaApplicationWorkspacePage = () => {
         </section>
       ) : null}
 
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_310px]">
+      <div data-tour="application-workspace" className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_310px]">
         <div className="space-y-4">
           {applications.map((application, applicationIndex) => {
             const intakeReady = ["submitted", "changes_requested"].includes(application.clientIntake?.status || "draft");
@@ -184,6 +225,8 @@ const VisaApplicationWorkspacePage = () => {
                 application={application}
                 nextStatuses={nextStatuses}
                 saving={savingRef === application.applicationRef}
+                activeTab={activeApplicationTabs[application.applicationRef] || "identity"}
+                onActiveTabChange={(tab) => setActiveApplicationTabs((current) => ({ ...current, [application.applicationRef]: tab }))}
                 onSave={(payload) => saveApplication(application, payload)}
                 documentsPanel={<CaseDocumentRequestsPanel record={record} documents={applicationDocuments} reviewOnly onUpdate={applyCaseResult} />}
               />
@@ -193,9 +236,9 @@ const VisaApplicationWorkspacePage = () => {
           {applications.length ? <Panel title="Client Progress Update" subtitle="Post a general update that applies to the full Visa Support case."><div className="p-5"><textarea value={progressMessage} onChange={(event) => setProgressMessage(event.target.value)} placeholder="Example: All applicant documents have been reviewed and the appointment is confirmed." className="min-h-24 w-full rounded-lg border border-slate-200 p-3 text-[10px] text-slate-700 outline-none focus:border-blue-500" /><div className="mt-3 flex flex-wrap justify-end gap-2"><button type="button" disabled={postingProgress} onClick={() => void postProgress()} className="rounded-lg border border-blue-200 bg-white px-4 py-2.5 text-[10px] text-blue-600 hover:bg-blue-50 disabled:opacity-50">{postingProgress ? "Posting..." : "Post Update"}</button><button type="button" disabled={completing} onClick={() => void completeCase()} className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2.5 text-[10px] text-white hover:bg-emerald-700 disabled:opacity-50"><CheckCircle2 size={14} /> {completing ? "Completing..." : "Complete Case"}</button></div></div></Panel> : null}
         </div>
 
-        <aside className="space-y-4">
+        <aside data-tour="case-sidebar" className="space-y-4 xl:sticky xl:top-20 xl:z-10 xl:self-start">
            <Panel title="Application Summary"><div className="space-y-3 p-4 text-[10px]"><div className="flex justify-between gap-3"><span className="text-slate-400">Client</span><span className="text-right text-slate-700">{record.clientSnapshot.fullName}</span></div>{record.clientSnapshot.email ? <div className="flex justify-between gap-3"><span className="text-slate-400">Email</span><a href={`mailto:${record.clientSnapshot.email}`} className="min-w-0 truncate text-right text-blue-600 hover:underline">{record.clientSnapshot.email}</a></div> : null}{record.clientSnapshot.contactNumber ? <div className="flex justify-between gap-3"><span className="text-slate-400">Phone</span><a href={`tel:${record.clientSnapshot.contactCode || ""}${record.clientSnapshot.contactNumber}`} className="text-right text-blue-600 hover:underline">{[record.clientSnapshot.contactCode, record.clientSnapshot.contactNumber].filter(Boolean).join(" ")}</a></div> : null}<div className="flex justify-between gap-3"><span className="text-slate-400">Nationality</span><span className="text-right text-slate-700">{record.clientSnapshot.nationality || "—"}</span></div><div className="flex justify-between gap-3"><span className="text-slate-400">Destination</span><span className="text-right text-slate-700">{record.requestDetails.destinationCountry || "—"}</span></div><div className="flex justify-between gap-3"><span className="text-slate-400">Pending documents</span><span className="text-right text-slate-700">{pendingDocuments}</span></div>{invoiceUrl ? <a href={invoiceUrl} target="_blank" rel="noreferrer" className="flex w-full items-center justify-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-[10px] text-emerald-700 hover:bg-emerald-100">View payment invoice <ExternalLink size={12} /></a> : null}<button type="button" onClick={() => navigate(`/services/visaPartner/leads/${record.caseRef}`)} className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-[10px] text-blue-600 hover:bg-blue-50">View Original Lead & Quote</button></div></Panel>
-          <Panel title="Application Activity"><div className="max-h-[520px] overflow-y-auto p-4">{activity.length ? <div className="space-y-4">{activity.map((event) => <div key={event._id || `${event.event}-${event.createdAt}`} className="flex gap-3"><span className="mt-1 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-blue-50 text-blue-600"><Clock3 size={10} /></span><div><p className="text-[9px] leading-4 text-slate-700">{event.message}</p><p className="mt-0.5 text-[8px] text-slate-400">{formatDate(event.createdAt)}</p></div></div>)}</div> : <div className="py-8 text-center"><FileCheck2 size={22} className="mx-auto text-slate-300" /><p className="mt-2 text-[9px] text-slate-400">Application activity will appear here.</p></div>}</div></Panel>
+          <Panel title="Application Activity"><div className="max-h-[520px] overflow-y-auto overscroll-contain p-4 xl:max-h-[calc(100vh-420px)] xl:min-h-[220px] xl:[scrollbar-gutter:stable]">{activity.length ? <div className="space-y-4">{activity.map((event) => <div key={event._id || `${event.event}-${event.createdAt}`} className="flex gap-3"><span className="mt-1 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-blue-50 text-blue-600"><Clock3 size={10} /></span><div><p className="text-[9px] leading-4 text-slate-700">{event.message}</p><p className="mt-0.5 text-[8px] text-slate-400">{formatDate(event.createdAt)}</p></div></div>)}</div> : <div className="py-8 text-center"><FileCheck2 size={22} className="mx-auto text-slate-300" /><p className="mt-2 text-[9px] text-slate-400">Application activity will appear here.</p></div>}</div></Panel>
         </aside>
       </div>
     </div>

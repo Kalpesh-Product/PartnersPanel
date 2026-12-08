@@ -28,7 +28,7 @@ export const checkPartnerEmailAdmin = async (req: Request, res: Response, next: 
 export const listPartnersAdmin = async (_req: Request, res: Response, next: NextFunction) => {
   try {
     const partners = await Partner.find()
-      .select("-password -refreshToken -failedLoginAttempts -lockUntil")
+      .select("-password -refreshToken -previousRefreshToken -previousRefreshTokenExpires -failedLoginAttempts -lockUntil")
       .sort({ createdAt: -1 })
       .lean();
     return res.status(200).json({ data: partners });
@@ -91,7 +91,7 @@ export const updatePartnerAdmin = async (req: Request, res: Response, next: Next
     if (typeof leadsClosed === "number") update.leadsClosed = leadsClosed;
 
     const partner = await Partner.findByIdAndUpdate(req.params.id, update, { returnDocument: "after" })
-      .select("-password -refreshToken -failedLoginAttempts -lockUntil");
+      .select("-password -refreshToken -previousRefreshToken -previousRefreshTokenExpires -failedLoginAttempts -lockUntil");
     if (!partner) return res.status(404).json({ message: "Partner not found." });
 
     const message =

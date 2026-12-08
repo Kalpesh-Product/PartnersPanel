@@ -10,11 +10,14 @@ import authRoutes from "./routes/authRoutes.js";
 import inviteRoutes from "./routes/inviteRoutes.js";
 import partnerRoutes from "./routes/partnerRoutes.js";
 import adminRoutes from "./routes/adminRoutes.js";
+import { corsConfig } from "./config/corsConfig.js";
 
 const app = express();
 
+app.set("trust proxy", 1);
+
 app.use(helmet());
-app.use(cors({ origin: process.env.CORS_ORIGIN, credentials: true }));
+app.use(cors(corsConfig));
 app.use(express.json());
 app.use(cookieParser());
 

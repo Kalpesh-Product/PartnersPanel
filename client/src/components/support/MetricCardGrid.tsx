@@ -13,7 +13,7 @@ export type MetricCard = {
 // Shared compact metric-card row so every module's overview tiles share one
 // size and spacing instead of each page inventing its own card.
 const MetricCardGrid = ({ cards }: { cards: MetricCard[] }) => (
-  <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+  <div data-tour="metric-cards" className="grid grid-cols-2 gap-3 md:grid-cols-4">
     {cards.map(({ label, value, note, icon: Icon, tone, accent, labelTone }) => (
       <div
         key={label}

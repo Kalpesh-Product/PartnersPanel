@@ -49,6 +49,28 @@ export interface IPartnerNotification {
   createdAt: Date;
 }
 
+export interface IPartnerTourProgress {
+  version: number;
+  status: "completed" | "skipped";
+  updatedAt: Date;
+}
+
+// Submitted once from the partner's own profile; master panel reads this to
+// know where to send a confirmed payout — it does not trigger a payout itself.
+export interface IPartnerBankDetails {
+  accountHolderName: string;
+  bankName: string;
+  accountNumber: string;
+  ifscCode: string;
+  swiftCode: string;
+  branchName: string;
+  bankCountry: string;
+  currency: string;
+  upiId: string;
+  submittedAt: Date | null;
+  updatedAt: Date | null;
+}
+
 export interface IPartner extends mongoose.Document {
   fullName: string;
   email: string;
@@ -78,10 +100,14 @@ export interface IPartner extends mongoose.Document {
     signedDocument: ISetupDocument | null;
     businessDocuments: ISetupDocument[];
   };
+  bankDetails: IPartnerBankDetails;
   refreshToken: string;
+  previousRefreshToken: string;
+  previousRefreshTokenExpires: Date | null;
   failedLoginAttempts: number;
   lockUntil: Date | null;
   notifications: IPartnerNotification[];
+  tourProgress: Map<string, IPartnerTourProgress>;
   comparePassword(candidate: string): Promise<boolean>;
 }
 
@@ -121,6 +147,23 @@ const planRequestSchema = new Schema<IPlanRequest>(
   { _id: false },
 );
 
+const partnerBankDetailsSchema = new Schema<IPartnerBankDetails>(
+  {
+    accountHolderName: { type: String, trim: true, default: "" },
+    bankName: { type: String, trim: true, default: "" },
+    accountNumber: { type: String, trim: true, default: "" },
+    ifscCode: { type: String, trim: true, default: "" },
+    swiftCode: { type: String, trim: true, default: "" },
+    branchName: { type: String, trim: true, default: "" },
+    bankCountry: { type: String, trim: true, default: "" },
+    currency: { type: String, trim: true, default: "" },
+    upiId: { type: String, trim: true, default: "" },
+    submittedAt: { type: Date, default: null },
+    updatedAt: { type: Date, default: null },
+  },
+  { _id: false },
+);
+
 const partnerNotificationSchema = new Schema<IPartnerNotification>(
   {
     title: { type: String, required: true },
@@ -132,6 +175,15 @@ const partnerNotificationSchema = new Schema<IPartnerNotification>(
     createdAt: { type: Date, default: () => new Date() },
   },
   { timestamps: false },
+);
+
+const partnerTourProgressSchema = new Schema<IPartnerTourProgress>(
+  {
+    version: { type: Number, required: true, min: 1 },
+    status: { type: String, enum: ["completed", "skipped"], required: true },
+    updatedAt: { type: Date, default: () => new Date() },
+  },
+  { _id: false },
 );
 
 const partnerSchema = new Schema<IPartner>(
@@ -161,6 +213,7 @@ const partnerSchema = new Schema<IPartner>(
     rating: { type: Number, min: 0, max: 5, default: null },
     ratingCount: { type: Number, min: 0, default: 0 },
     responseTimeMinutes: { type: Number, min: 0, default: null },
+    bankDetails: { type: partnerBankDetailsSchema, default: () => ({}) },
     leadsClosed: { type: Number, default: 0 },
     agreementDocument: { type: setupDocumentSchema, default: null },
     agreementAcceptance: {
@@ -170,9 +223,18 @@ const partnerSchema = new Schema<IPartner>(
       businessDocuments: { type: [setupDocumentSchema], default: [] },
     },
     refreshToken: { type: String, default: "" },
+    // Lets the immediately-previous refresh token still work for a few
+    // seconds after rotation, so two requests that both 401 at once (two
+    // tabs, or a burst of parallel calls) don't log the partner out just
+    // because one of them lost the rotation race.
+    previousRefreshToken: { type: String, default: "" },
+    previousRefreshTokenExpires: { type: Date, default: null },
     failedLoginAttempts: { type: Number, default: 0 },
     lockUntil: { type: Date, default: null },
     notifications: { type: [partnerNotificationSchema], default: [] },
+    // One server-side record per guide keeps automatic walkthroughs completed
+    // across devices and browser storage, matching HostPanel's tour progress.
+    tourProgress: { type: Map, of: partnerTourProgressSchema, default: {} },
   },
   { timestamps: true },
 );

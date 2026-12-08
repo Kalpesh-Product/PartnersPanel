@@ -633,20 +633,20 @@ const ServiceDashboardPage = () => {
           emptyIcon={Inbox}
           emptyText={`No ${copy.short.toLowerCase()} leads yet.`}
           compact
-          actions={service === "visaPartner" ? (row) => (
+          actions={(row) => (
             <button
               type="button"
               onClick={() => navigate(
-                ["payment_confirmed", "in_progress", "completed"].includes(row.status)
+                service === "visaPartner" && ["payment_confirmed", "in_progress", "completed"].includes(row.status)
                   ? `/services/visaPartner/applications/${row.caseRef}`
-                  : `/services/visaPartner/leads/${row.caseRef}`,
+                  : `/services/${service}/leads/${row.caseRef}`,
               )}
               className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-50 text-blue-600 hover:bg-blue-100"
               aria-label={`Open ${row.caseRef}`}
             >
               <Eye size={15} />
             </button>
-          ) : undefined}
+          )}
         />
       </Panel>
     </div>
