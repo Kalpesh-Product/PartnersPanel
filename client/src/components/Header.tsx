@@ -25,8 +25,6 @@ interface HeaderProps {
   onMarkRead?: (notificationId: string) => void;
   onMarkAllRead?: () => void;
   onRequestPermission?: () => Promise<NotificationPermission>;
-  notificationPermission?: NotificationPermission;
-  onTestAlert?: () => Promise<{ soundPlayed: boolean; permission: NotificationPermission }>;
 }
 
 const Header = ({
@@ -42,8 +40,6 @@ const Header = ({
   onMarkRead,
   onMarkAllRead,
   onRequestPermission,
-  notificationPermission,
-  onTestAlert,
 }: HeaderProps) => {
   const navigate = useNavigate();
   const isMobile = useMediaQuery("(max-width: 768px)");
@@ -258,8 +254,6 @@ const Header = ({
         notifications={notifications}
         onMarkRead={onMarkRead}
         onMarkAllRead={onMarkAllRead}
-        permission={notificationPermission}
-        onTestAlert={onTestAlert}
       />
     </>
   );

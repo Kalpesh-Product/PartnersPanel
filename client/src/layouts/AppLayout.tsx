@@ -161,7 +161,7 @@ const AppLayout = () => {
 
   // Real-time notifications over a single SSE connection (no polling). Plays a
   // chime + shows a desktop alert when a new unread notification arrives.
-  const { requestPermission, enableAlerts, testAlert, permission } = useRealtimeNotifications({
+  const { requestPermission, enableAlerts, permission } = useRealtimeNotifications({
     profile,
     setProfile,
   });
@@ -214,8 +214,6 @@ const AppLayout = () => {
           onMarkRead={markNotificationRead}
           onMarkAllRead={markAllNotificationsRead}
           onRequestPermission={requestPermission}
-          notificationPermission={permission}
-          onTestAlert={testAlert}
         />
       </header>
 

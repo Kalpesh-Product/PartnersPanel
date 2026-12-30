@@ -167,24 +167,6 @@ export function useRealtimeNotifications({
     return status;
   }, [requestPermission, playNotificationSound]);
 
-  // Fires a sample chime + (when allowed) a sample desktop notification so the
-  // partner can verify their setup from the notification panel.
-  const testAlert = useCallback(async () => {
-    await unlockSound();
-    const soundPlayed = await playNotificationSound();
-    if (typeof Notification !== "undefined" && Notification.permission === "granted") {
-      try {
-        new Notification("Test alert", {
-          body: "This is exactly how a new notification will look.",
-          icon: NOTIFICATION_ICON,
-        });
-      } catch {
-        // ignore
-      }
-    }
-    return { soundPlayed, permission: typeof Notification === "undefined" ? "denied" : Notification.permission };
-  }, [unlockSound, playNotificationSound]);
-
   useEffect(() => {
     if (!profile) return;
 
@@ -268,5 +250,5 @@ export function useRealtimeNotifications({
     };
   }, [!!profile, syncProfile, mergeNotification, refreshPermission]);
 
-  return { requestPermission, enableAlerts, testAlert, permission };
+  return { requestPermission, enableAlerts, permission };
 }
